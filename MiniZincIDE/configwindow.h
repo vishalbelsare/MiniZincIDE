@@ -19,8 +19,7 @@
 #include <QMenu>
 #include <QStyledItemDelegate>
 
-#include "solverconfiguration.h"
-#include "solverdialog.h"
+#include "solver.h"
 #include "extraparamdialog.h"
 
 namespace Ui {
@@ -30,6 +29,7 @@ class ConfigWindow;
 class ConfigWindow : public QWidget
 {
     Q_OBJECT
+    friend class TestIDE;
 
 public:
     explicit ConfigWindow(QWidget *parent = nullptr);
@@ -170,7 +170,6 @@ private:
     void updateSolverConfig(SolverConfiguration* sc);
     void addExtraParam(const QString& key = "", bool backend = false, const QVariant& value = "");
     void addExtraParam(const SolverFlag& f, const QVariant& value = QVariant());
-    void watchChanges(const QList<QWidget*>& objects, std::function<void()> action);
     void invalidate(bool all);
     void populateComboBox(void);
     void resizeExtraFlagsTable(void);

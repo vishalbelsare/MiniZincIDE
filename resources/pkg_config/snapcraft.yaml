@@ -10,7 +10,7 @@ description: |
   solver input language that is understood by a wide range of solvers.
 
 confinement: classic
-base: core18
+base: core24
 
 apps:
   minizinc:
@@ -30,17 +30,14 @@ parts:
     stage:
       - bin/
       - lib/
-      - lib_fallback/
-      - libexec/
       - plugins/
-      - resources/
-      - translations/
+    build-attributes:
+      - enable-patchelf
   deps:
     plugin: nil
     stage-packages:
       # Additional IDE dependencies which linuxdeployqt does not include.
       # Cannot put in the ide part because it reorganizes the directory structure.
-      - libasound2
       - libegl1
       - libfontconfig1
       - libfreetype6
@@ -49,7 +46,7 @@ parts:
       - libxcb1
     stage:
       # Drivers need no-patchelf so can't include them here
-      - -usr/lib/${SNAPCRAFT_ARCH_TRIPLET}/dri
+      - -usr/lib/${CRAFT_ARCH_TRIPLET_BUILD_FOR}/dri
   deps-mesa:
     plugin: nil
     stage-packages:
@@ -58,42 +55,60 @@ parts:
       - no-patchelf
     stage:
       # Include no-patchelf drivers at this point
-      - usr/lib/${SNAPCRAFT_ARCH_TRIPLET}/dri
+      - usr/lib/${CRAFT_ARCH_TRIPLET_BUILD_FOR}/dri
   minizinc:
     plugin: dump
     source: minizinc/
     stage: [bin/, share/]
+    build-attributes:
+      - enable-patchelf
   vendor:
     plugin: dump
     source: vendor/
     organize:
-      gecode/bin/fzn-gecode: bin/
-      gecode_gist/bin/fzn-gecode: bin/fzn-gecode-gist
-      gecode/share/minizinc/solvers/*: share/minizinc/solvers/
-      gecode/share/minizinc/gecode: share/minizinc/gecode
+      gecode_gist/bin/fzn-gecode: bin/
+      gecode_gist/share/minizinc/solvers/*: share/minizinc/solvers/
+      gecode_gist/share/minizinc/gecode: share/minizinc/gecode
       chuffed/bin/fzn-chuffed: bin/
       chuffed/share/minizinc/solvers/*: share/minizinc/solvers/
       chuffed/share/minizinc/chuffed: share/minizinc/chuffed
-    stage: [bin/, share/minizinc/]
+      or-tools/bin/fzn-cp-sat: bin/
+      or-tools/share/minizinc/solvers/*: share/minizinc/solvers/
+      or-tools/share/minizinc/cp-sat: share/minizinc/cp-sat
+      highs/lib64/libhighs.so*: lib/
+    stage:
+      - bin/
+      - lib/
+      - share/minizinc/
+      # Prevent conflict with ide lib
+      - -lib/libbz2.so.1
+    build-attributes:
+      - enable-patchelf
   globalizer:
     plugin: dump
     source: globalizer/
-    organize:
-      share/globalizer/mznlib: share/minizinc/globalizer
     stage: [bin/, share/minizinc/]
+    build-attributes:
+      - enable-patchelf
   findmus:
     plugin: dump
     source: findMUS/
+    stage: [bin/, share/minizinc/]
+    build-attributes:
+      - enable-patchelf
+  mzn-analyse:
+    plugin: dump
+    source: mzn-analyse/
     stage: [bin/]
+    build-attributes:
+      - enable-patchelf
   resources:
     plugin: dump
     source: resources/
     organize:
-      scripts/run-fzn-gecode-gist: bin/
-      solvers/*.msc: share/minizinc/solvers/
       misc/MiniZincIDE.desktop: share/applications/
       scripts/MiniZincIDE.sh: /
-    stage: [bin/, share/, MiniZincIDE.sh]
+    stage: [share/, MiniZincIDE.sh]
   # This part installs a `desktop-launch` script to initialise desktop-specific
   # features such as fonts, themes and the XDG environment.
   #

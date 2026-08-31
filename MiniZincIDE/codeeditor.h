@@ -20,6 +20,7 @@
 #include <QTimer>
 
 #include "highlighter.h"
+#include "theme.h"
 
 class CodeEditorError {
 public:
@@ -31,6 +32,7 @@ public:
 };
 
 struct MiniZincError {
+    bool isWarning;
     QString filename;
     int first_line;
     int last_line;
@@ -46,7 +48,8 @@ class CodeEditor : public QPlainTextEdit
     Q_OBJECT
 public:
     explicit CodeEditor(QTextDocument* doc, const QString& path, bool isNewFile, bool large,
-                        QFont& font, bool darkMode, QTabWidget* tabs, QWidget *parent);
+                        QFont& font, int indentSize, bool useTabs, const Theme& theme, bool darkMode,
+                        QTabWidget* tabs, QWidget *parent);
     void paintLineNumbers(QPaintEvent *event);
     int lineNumbersWidth();
     void paintDebugInfo(QPaintEvent *event);
@@ -55,13 +58,18 @@ public:
     int debugInfoOffset();
     QString filepath;
     QString filename;
+    QString playgroundTempFile;
     void setEditorFont(QFont& font);
     void setDocument(QTextDocument *document);
-    void setDarkMode(bool);
+    void setTheme(const Theme& t, bool d);
+    void setIndentSize(int size);
+    void setIndentTab(bool useTabs0) { useTabs = useTabs0; }
     Highlighter& getHighlighter();
     void checkFile(const QVector<MiniZincError>& errors);
     void showDebugInfo(bool show);
     const static int DEBUG_TAB_SIZE = 70;
+    void shiftLeft();
+    void shiftRight();
 protected:
     void resizeEvent(QResizeEvent *event);
     void showEvent(QShowEvent *event);
@@ -87,13 +95,19 @@ private:
     Highlighter* highlighter;
     QCompleter* completer;
     QStringListModel completionModel;
-    bool darkMode;
+    int indentSize;
+    bool useTabs;
     QList<CodeEditorError> errors;
     QSet<int> errorLines;
+    QSet<int> warningLines;
     QHash<QString,QString> idMap;
     QTimer modificationTimer;
+    Theme theme;
+    bool darkMode;
     int matchLeft(QTextBlock block, QChar b, int i, int n);
     int matchRight(QTextBlock block, QChar b, int i, int n);
+
+    void shiftSelected(int amount);
 
     QColor interpolate(QColor start,QColor end,double ratio); // This should not go here
     QColor heatColor(double ratio); // This should not go here

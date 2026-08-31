@@ -22,7 +22,7 @@ LicenseFile={#MyAppDirectory}\resources\misc\COMBINED_LICENSE.txt
 DefaultDirName={autopf}\MiniZinc
 DefaultGroupName={#MyAppName}
 AllowNoIcons=yes
-OutputBaseFilename=MiniZincIDE-{#MyAppVersion}-bundled-setup-{#MyAppArch}
+OutputBaseFilename=MiniZincIDE-{#MyAppVersion}-{#MyAppArch}-setup
 Compression=lzma
 SolidCompression=yes
 ChangesAssociations=yes
@@ -31,6 +31,10 @@ ArchitecturesAllowed={#MyAppArchitectures}
 DisableDirPage=no
 PrivilegesRequiredOverridesAllowed=dialog
 
+#if DoCodeSign == "1"
+  SignTool=MyCodeSignTool
+#endif
+
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
@@ -38,30 +42,40 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "{#MyAppDirectory}\ide\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#MyAppDirectory}\ide\*"; Excludes: "{#MyAppDirectory}\ide\MiniZincIDE.exe"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#MyAppDirectory}\ide\MiniZincIDE.exe"; DestDir: "{app}"; Flags: ignoreversion sign
 
 Source: "{#MyAppDirectory}\vendor\openssl\*.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#MyAppDirectory}\resources\scripts\run-fzn-gecode-gist.bat"; DestDir: "{app}\bin"; Flags: ignoreversion
 
-Source: "{#MyAppDirectory}\minizinc\bin\*.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#MyAppDirectory}\minizinc\bin\*.exe"; DestDir: "{app}"; Flags: ignoreversion sign
 Source: "{#MyAppDirectory}\minizinc\share\minizinc\*"; DestDir: "{app}\share\minizinc"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "{#MyAppDirectory}\resources\solvers\*.msc"; DestDir: "{app}\share\minizinc\solvers"; Flags: ignoreversion
 
-Source: "{#MyAppDirectory}\vendor\gecode\bin\fzn-gecode.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
-Source: "{#MyAppDirectory}\vendor\gecode_gist\bin\fzn-gecode.exe"; DestDir: "{app}\bin"; DestName: "fzn-gecode-gist.exe"; Flags: ignoreversion
-Source: "{#MyAppDirectory}\vendor\gecode\share\minizinc\*"; DestDir: "{app}\share\minizinc\"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#MyAppDirectory}\vendor\gecode_gist\bin\fzn-gecode.exe"; DestDir: "{app}\bin"; DestName: "fzn-gecode.exe"; Flags: ignoreversion sign
+Source: "{#MyAppDirectory}\vendor\gecode_gist\share\minizinc\*"; DestDir: "{app}\share\minizinc\"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#MyAppDirectory}\resources\misc\win-gecode-qt.conf"; DestDir: "{app}\bin"; DestName: "qt.conf"; Flags: ignoreversion
 
-Source: "{#MyAppDirectory}\vendor\chuffed\bin\fzn-chuffed.exe"; DestDir:"{app}\bin"; Flags: ignoreversion
+Source: "{#MyAppDirectory}\vendor\chuffed\bin\fzn-chuffed.exe"; DestDir:"{app}\bin"; Flags: ignoreversion sign
 Source: "{#MyAppDirectory}\vendor\chuffed\share\minizinc\*"; DestDir: "{app}\share\minizinc\"; Flags: ignoreversion recursesubdirs createallsubdirs
 
-Source: "{#MyAppDirectory}\globalizer\bin\minizinc-globalizer.exe"; DestDir:"{app}\bin"; Flags: ignoreversion
-Source: "{#MyAppDirectory}\globalizer\share\globalizer\mznlib\*"; DestDir: "{app}\share\minizinc\globalizer"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#MyAppDirectory}\vendor\or-tools\bin\fzn-cp-sat.exe"; DestDir:"{app}\bin"; Flags: ignoreversion
+Source: "{#MyAppDirectory}\vendor\or-tools\share\minizinc\*"; DestDir: "{app}\share\minizinc\"; Flags: ignoreversion recursesubdirs createallsubdirs
 
-Source: "{#MyAppDirectory}\findMUS\bin\findMUS.exe"; DestDir:"{app}\bin"; Flags: ignoreversion
+Source: "{#MyAppDirectory}\vendor\highs\bin\highs.dll"; DestDir:"{app}\bin"; Flags: ignoreversion
+
+Source: "{#MyAppDirectory}\globalizer\bin\minizinc-globalizer.exe"; DestDir:"{app}\bin"; Flags: ignoreversion sign skipifsourcedoesntexist
+Source: "{#MyAppDirectory}\globalizer\share\minizinc\*"; DestDir: "{app}\share\minizinc\"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
+
+Source: "{#MyAppDirectory}\findMUS\bin\findMUS.exe"; DestDir:"{app}\bin"; Flags: ignoreversion sign skipifsourcedoesntexist
+Source: "{#MyAppDirectory}\findMUS\share\minizinc\*"; DestDir: "{app}\share\minizinc\"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
+
+Source: "{#MyAppDirectory}\mzn-analyse\bin\mzn-analyse.exe"; DestDir:"{app}\bin"; Flags: ignoreversion sign skipifsourcedoesntexist
 
 Source: "{#MyMSVCRedist}\*.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#MyUCRTRedist}\*.dll"; DestDir: "{app}"; Flags: ignoreversion
+; Some Windows SDK versions ship no arm64 folder under Redist\ucrt\DLLs at all
+; (a known Microsoft packaging gap, not specific to this build). Harmless to
+; skip either way: arm64 Windows has had the Universal CRT built into the OS
+; since it launched, unlike x86/x64 where it needed backfilling.
+Source: "{#MyUCRTRedist}\*.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 ; NOTE: Don't use "Flags: ignoreversion" on any shared system files
 
 [Icons]
@@ -126,6 +140,7 @@ Type: files; Name: "{app}\Qt5WebView.dll"
 Type: files; Name: "{app}\bin\fzn-gecode-gist.bat"
 Type: files; Name: "{app}\bin\mzn-gecode.bat"
 Type: files; Name: "{app}\findMUS.exe"
+Type: files; Name: "{app}\mzn-analyse.exe"
 Type: files; Name: "{app}\flatzinc.exe"
 Type: files; Name: "{app}\fzn-chuffed.exe"
 Type: files; Name: "{app}\fzn-gecode-gist.bat"
@@ -134,7 +149,9 @@ Type: files; Name: "{app}\icudt53.dll"
 Type: files; Name: "{app}\icudtl.dat"
 Type: files; Name: "{app}\icuin53.dll"
 Type: files; Name: "{app}\icuuc53.dll"
+Type: files; Name: "{app}\libcrypto-1_1-x64.dll"
 Type: files; Name: "{app}\libeay32.dll"
+Type: files; Name: "{app}\libssl-1_1-x64.dll"
 Type: files; Name: "{app}\minizinc-globalizer.exe"
 Type: files; Name: "{app}\msvcp120.dll"
 Type: files; Name: "{app}\msvcr120.dll"
@@ -485,3 +502,4 @@ Type: files; Name: "{app}\solns2dzn.exe"
 Type: files; Name: "{app}\solns2out.exe"
 Type: files; Name: "{app}\ssleay32.dll"
 Type: files; Name: "{app}\vccorlib120.dll"
+Type: files; Name: "{app}\bin\fzn-gecode-gist.bat"

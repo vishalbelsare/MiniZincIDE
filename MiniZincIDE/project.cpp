@@ -12,8 +12,8 @@
 
 #include "project.h"
 #include "moocsubmission.h"
-#include "solverdialog.h"
-#include "process.h"
+#include "solver.h"
+#include "ide.h"
 
 #include <QFileInfo>
 #include <QDir>
@@ -148,14 +148,18 @@ void Project::loadJSON(const QJsonObject& obj, const QFileInfo& fi, ConfigWindow
                 warnings << "Failed to read solver builtin solver config";
                 continue;
             }
-            SolverConfiguration* loaded;
-            if (version >= 106) {
-                loaded = new (SolverConfiguration) (SolverConfiguration::loadJSON(QJsonDocument(config.toObject())));
-            } else {
-                loaded = new (SolverConfiguration) (SolverConfiguration::loadLegacy(QJsonDocument(config.toObject())));
+            try {
+                SolverConfiguration* loaded;
+                if (version >= 106) {
+                    loaded = new (SolverConfiguration) (SolverConfiguration::loadJSON(QJsonDocument(config.toObject()), warnings));
+                } else {
+                    loaded = new (SolverConfiguration) (SolverConfiguration::loadLegacy(QJsonDocument(config.toObject()), warnings));
+                }
+                loaded->isBuiltin = true;
+                configs << loaded;
+            } catch (Exception& e) {
+                warnings << e.message();
             }
-            loaded->isBuiltin = true;
-            configs << loaded;
         }
     }
 
@@ -164,10 +168,14 @@ void Project::loadJSON(const QJsonObject& obj, const QFileInfo& fi, ConfigWindow
             if (!config.isObject()) {
                 warnings << "Failed to read solver project solver config";
                 continue;
+            }            
+            try {
+                auto loaded = new (SolverConfiguration) (SolverConfiguration::loadLegacy(QJsonDocument(config.toObject()), warnings));
+                loaded->modified = true;
+                configs << loaded;
+            } catch (Exception& e) {
+                warnings << e.message();
             }
-            auto loaded = new (SolverConfiguration) (SolverConfiguration::loadLegacy(QJsonDocument(config.toObject())));
-            loaded->modified = true;
-            configs << loaded;
         }
     }
 
@@ -250,7 +258,11 @@ void Project::add(const QString& fileName)
         return;
     }
 
+#if QT_VERSION >= 0x060000
+    auto parts = path.split("/", Qt::SkipEmptyParts); // Qt always uses / as the path separator
+#else
     auto parts = path.split("/", QString::SkipEmptyParts); // Qt always uses / as the path separator
+#endif
     auto file = parts.takeLast();
 
     QStandardItem* node = otherItem;
@@ -536,3 +548,4 @@ void Project::on_itemChanged(QStandardItem* item)
         item->setText(fi.fileName());
     }
 }
+

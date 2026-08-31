@@ -19,34 +19,25 @@ void
 CodeEditor::initUI(QFont& font)
 {
     setFont(font);
-
-    setTabStopWidth(QFontMetrics(font).boundingRect("  ").width());
+    QFontMetrics metrics(font);
+    setTabStopDistance(metrics.horizontalAdvance(' ') * indentSize);
 
     lineNumbers= new LineNumbers(this);
     debugInfo = new DebugInfo(this);
     editorHeader = new EditorHeader(this);
     debugInfo->hide();
-    connect(this, SIGNAL(blockCountChanged(int)), this, SLOT(setViewportWidth(int)));
-    connect(this, SIGNAL(updateRequest(QRect,int)), this, SLOT(setLineNumbers(QRect,int)));
-    connect(this, SIGNAL(updateRequest(QRect,int)), this, SLOT(setDebugInfoPos(QRect,int)));
-    connect(this, SIGNAL(cursorPositionChanged()), this, SLOT(cursorChange()));
-    connect(document(), SIGNAL(modificationChanged(bool)), this, SLOT(docChanged(bool)));
-    connect(document(), SIGNAL(contentsChanged()), this, SLOT(contentsChanged()));
+    connect(this, &QPlainTextEdit::blockCountChanged, this, &CodeEditor::setViewportWidth);
+    connect(this, &QPlainTextEdit::updateRequest, this, &CodeEditor::setLineNumbers);
+    connect(this, &QPlainTextEdit::updateRequest, this, &CodeEditor::setDebugInfoPos);
+    connect(this, &QPlainTextEdit::cursorPositionChanged, this, &CodeEditor::cursorChange);
+    connect(document(), &QTextDocument::modificationChanged, this, &CodeEditor::docChanged);
+    connect(document(), &QTextDocument::contentsChanged, this, &CodeEditor::contentsChanged);
 
     setViewportWidth(0);
     cursorChange();
 
-// Default MiniZinc theme
-//    currentTheme = Theme(ThemeColor(Qt::black, Qt::white), // text
-//                         ThemeColor(Qt::darkGreen, QColor(0xbb86fc)), //keywords
-//                         ThemeColor(Qt::blue, QColor(0x13C4F5)), // function
-//                         ThemeColor(Qt::darkRed, QColor(0xF29F05)), // string
-//                         ThemeColor(Qt::red, QColor(0x52514C)), //comment
-//                         ThemeColor(Qt::white,QColor(0x181820)), //background
-//                         ThemeColor(QColor(0xF0F0F0),QColor(0x181820)) // line highlight
-//                         );
-    highlighter = new Highlighter(font,darkMode,document());
-    setDarkMode(darkMode);
+    highlighter = new Highlighter(font,theme,darkMode,document());
+    setTheme(theme, darkMode);
 
     QTextCursor cursor(textCursor());
     cursor.movePosition(QTextCursor::Start);
@@ -56,8 +47,10 @@ CodeEditor::initUI(QFont& font)
 }
 
 CodeEditor::CodeEditor(QTextDocument* doc, const QString& path, bool isNewFile, bool large,
-                       QFont& font, bool darkMode0, QTabWidget* t, QWidget *parent) :
-    QPlainTextEdit(parent), loadContentsButton(nullptr), tabs(t), darkMode(darkMode0)
+                       QFont& font, int indentSize0, bool useTabs0, const Theme& theme0, bool darkMode0,
+                       QTabWidget* t, QWidget *parent) :
+    QPlainTextEdit(parent), loadContentsButton(nullptr), tabs(t),
+    indentSize(indentSize0), useTabs(useTabs0), theme(theme0), darkMode(darkMode0)
 {
     if (doc) {
         QPlainTextEdit::setDocument(doc);
@@ -73,7 +66,7 @@ CodeEditor::CodeEditor(QTextDocument* doc, const QString& path, bool isNewFile, 
     if (large) {
         setReadOnly(true);
         QPushButton* pb = new QPushButton("Big file. Load contents?", this);
-        connect(pb, SIGNAL(clicked()), this, SLOT(loadContents()));
+        connect(pb, &QPushButton::clicked, this, &CodeEditor::loadContents);
         loadContentsButton = pb;
     }
     completer = new QCompleter(this);
@@ -92,13 +85,14 @@ CodeEditor::CodeEditor(QTextDocument* doc, const QString& path, bool isNewFile, 
     completer->setWrapAround(false);
     completer->setWidget(this);
     completer->setCompletionMode(QCompleter::PopupCompletion);
-    QObject::connect(completer, SIGNAL(activated(QString)), this, SLOT(insertCompletion(QString)));
+    QObject::connect(completer, QOverload<const QString&>::of(&QCompleter::activated), this, &CodeEditor::insertCompletion);
 
     modificationTimer.setSingleShot(true);
-    QObject::connect(&modificationTimer, SIGNAL(timeout()), this, SLOT(contentsChangedWithTimeout()));
+    QObject::connect(&modificationTimer, &QTimer::timeout, this, &CodeEditor::contentsChangedWithTimeout);
 
-    if (parent) {
-        QObject::connect(this, SIGNAL(escPressed()), parent, SLOT(on_closeFindWidget_clicked()));
+    auto* mw = qobject_cast<MainWindow*>(parent);
+    if (mw != nullptr) {
+        QObject::connect(this, &CodeEditor::escPressed, mw, &MainWindow::closeFindWidget);
     }
 
     setAcceptDrops(false);
@@ -133,43 +127,48 @@ void CodeEditor::setDocument(QTextDocument *document)
         delete highlighter;
         highlighter = nullptr;
     }
-    disconnect(this, SIGNAL(blockCountChanged(int)), this, SLOT(setViewportWidth(int)));
-    disconnect(this, SIGNAL(updateRequest(QRect,int)), this, SLOT(setLineNumbers(QRect,int)));
-    disconnect(this, SIGNAL(updateRequest(QRect,int)), this, SLOT(setDebugInfoPos(QRect,int)));
-    disconnect(this, SIGNAL(cursorPositionChanged()), this, SLOT(cursorChange()));
-    disconnect(this->document(), SIGNAL(modificationChanged(bool)), this, SLOT(docChanged(bool)));
+    disconnect(this, &QPlainTextEdit::blockCountChanged, this, &CodeEditor::setViewportWidth);
+    disconnect(this, &QPlainTextEdit::updateRequest, this, &CodeEditor::setLineNumbers);
+    disconnect(this, &QPlainTextEdit::updateRequest, this, &CodeEditor::setDebugInfoPos);
+    disconnect(this, &QPlainTextEdit::cursorPositionChanged, this, &CodeEditor::cursorChange);
+    disconnect(this->document(), &QTextDocument::modificationChanged, this, &CodeEditor::docChanged);
     QList<QTextEdit::ExtraSelection> noSelections;
     setExtraSelections(noSelections);
     QPlainTextEdit::setDocument(document);
     if (document) {
         QFont f= font();
-        highlighter = new Highlighter(f,darkMode,document);
+        highlighter = new Highlighter(f, theme, darkMode, document);
     }
-    connect(this, SIGNAL(blockCountChanged(int)), this, SLOT(setViewportWidth(int)));
-    connect(this, SIGNAL(updateRequest(QRect,int)), this, SLOT(setLineNumbers(QRect,int)));
-    connect(this, SIGNAL(updateRequest(QRect,int)), this, SLOT(setDebugInfoPos(QRect,int)));
-    connect(this, SIGNAL(cursorPositionChanged()), this, SLOT(cursorChange()));
-    connect(this->document(), SIGNAL(modificationChanged(bool)), this, SLOT(docChanged(bool)));
+    connect(this, &QPlainTextEdit::blockCountChanged, this, &CodeEditor::setViewportWidth);
+    connect(this, &QPlainTextEdit::updateRequest, this, &CodeEditor::setLineNumbers);
+    connect(this, &QPlainTextEdit::updateRequest, this, &CodeEditor::setDebugInfoPos);
+    connect(this, &QPlainTextEdit::cursorPositionChanged, this, &CodeEditor::cursorChange);
+    connect(this->document(), &QTextDocument::modificationChanged, this, &CodeEditor::docChanged);
 }
 
-void CodeEditor::setDarkMode(bool enable)
+void CodeEditor::setTheme(const Theme& _theme, bool _darkMode)
 {
-    darkMode = enable;
-    highlighter->setDarkMode(enable);
+    darkMode = _darkMode;
+    theme = _theme;
+    highlighter->setTheme(theme, darkMode);
     highlighter->rehighlight();
 
-//// Palettes stop working when stylesheets are used for the same object.
-//// Since dark-mode is handeled via css on non-macOS systems, the more efficient pallet code cannot be used.
-//// Instead we have to generate css on the fly.
-//    auto palette = this->palette();
-//    palette.setColor(QPalette::Text, Themes::currentTheme.textColor.get(darkMode));
-//    palette.setColor(QPalette::Base, Themes::currentTheme.backgroundColor.get(darkMode));
-//    palette.setColor(QPalette::Highlight, Themes::currentTheme.textHighlightColor.get(darkMode));
-//    palette.setColor(QPalette::HighlightedText, Themes::currentTheme.textColor.get(darkMode));
-//    this->setPalette(palette);
+    auto palette = this->palette();
+    palette.setColor(QPalette::Text, theme.textColor.get(darkMode));
+    palette.setColor(QPalette::Base, theme.backgroundColor.get(darkMode));
+    palette.setColor(QPalette::Highlight, theme.textHighlightColor.get(darkMode));
+    palette.setColor(QPalette::HighlightedText, theme.textColor.get(darkMode));
+    this->setPalette(palette);
 
-    setStyleSheet(Themes::currentTheme.styleSheet(darkMode));
+    viewport()->setStyleSheet(theme.styleSheet(darkMode));
     cursorChange(); // Ensure extra selections are the correct colours
+}
+
+void CodeEditor::setIndentSize(int size)
+{
+    indentSize = size;
+    QFontMetrics metrics(font());
+    setTabStopDistance(metrics.horizontalAdvance(' ') * size);
 }
 
 Highlighter& CodeEditor::getHighlighter() {
@@ -213,19 +212,52 @@ void CodeEditor::keyPressEvent(QKeyEvent *e)
             break;
         }
     }
-    if (e->key() == Qt::Key_Tab) {
+    if (e->key() == Qt::Key_Backtab) {
         e->accept();
-        QTextCursor cursor(textCursor());
-        cursor.insertText("  ");
+        shiftLeft();
+        ensureCursorVisible();
+    } else if (e->key() == Qt::Key_Tab) {
+        e->accept();
+        auto cursor = textCursor();
+        auto startBlock = document()->findBlock(cursor.selectionStart());
+        auto endBlock = document()->findBlock(cursor.selectionEnd());
+        auto partialLineSelection = startBlock.position() != cursor.selectionStart()
+                || endBlock.position() + endBlock.length() - 1 != cursor.selectionEnd();
+        if (!cursor.hasSelection() || (startBlock == endBlock && partialLineSelection)) {
+            if (useTabs) {
+                cursor.insertText("\t");
+            } else {
+                auto posInLine = cursor.selectionStart() - startBlock.position();
+                auto distanceFromTabStop = 0;
+                auto line = startBlock.text();
+                for (int i = 0; i < posInLine; i++) {
+                    if (line[i] == '\t') {
+                        distanceFromTabStop = 0;
+                    } else if (line[i].isSpace()) {
+                        distanceFromTabStop++;
+                    } else {
+                        break;
+                    }
+                }
+                auto toAdd = distanceFromTabStop % indentSize;
+                if (toAdd == 0) {
+                    toAdd = indentSize;
+                }
+                cursor.insertText(QString(" ").repeated(toAdd));
+            }
+        } else {
+            shiftRight();
+        }
         ensureCursorVisible();
     } else if (e->key() == Qt::Key_Return) {
         e->accept();
         QTextCursor cursor(textCursor());
         QString curLine = cursor.block().text();
-        QRegExp leadingWhitespace("^(\\s*)");
+        QRegularExpression leadingWhitespace("^(\\s*)");
         cursor.insertText("\n");
-        if (leadingWhitespace.indexIn(curLine) != -1) {
-            cursor.insertText(leadingWhitespace.cap(1));
+        auto leadingWhitespace_match = leadingWhitespace.match(curLine);
+        if (leadingWhitespace_match.hasMatch()) {
+            cursor.insertText(leadingWhitespace_match.captured(1));
         }
         ensureCursorVisible();
     } else if (e->key() == Qt::Key_Escape) {
@@ -370,7 +402,7 @@ void CodeEditor::cursorChange()
 
     {
         QTextEdit::ExtraSelection highlightLineSelection;
-        QColor lineColor = Themes::currentTheme.lineHighlightColor.get(darkMode);
+        QColor lineColor = theme.lineHighlightColor.get(darkMode);
         highlightLineSelection.format.setBackground(lineColor);
         highlightLineSelection.format.setProperty(QTextFormat::FullWidthSelection, true);
         highlightLineSelection.cursor = textCursor();
@@ -378,8 +410,10 @@ void CodeEditor::cursorChange()
         extraSelections.append(highlightLineSelection);
     }
 
+    auto ec = theme.errorColor.get(darkMode);
+    auto wc = theme.warningColor.get(darkMode);
     foreach (QTextEdit::ExtraSelection sel, allExtraSels) {
-        if (sel.format.underlineColor()==Qt::red) {
+        if (sel.format.underlineColor() == ec || sel.format.underlineColor() == wc) {
             extraSelections.append(sel);
         }
     }
@@ -411,7 +445,7 @@ void CodeEditor::cursorChange()
             if (parenPos0 != -1 && parenPos1 != -1) {
                 QTextEdit::ExtraSelection sel;
                 QTextCharFormat format = sel.format;
-                format.setBackground(Themes::currentTheme.bracketsMatchColor.get(darkMode));
+                format.setBackground(theme.bracketsMatchColor.get(darkMode));
                 sel.format = format;
                 QTextCursor cursor = textCursor();
                 cursor.setPosition(parenPos0);
@@ -426,7 +460,7 @@ void CodeEditor::cursorChange()
             if (errPos != -1) {
                 QTextEdit::ExtraSelection sel;
                 QTextCharFormat format = sel.format;
-                format.setBackground(Themes::currentTheme.bracketsNoMatchColor.get(darkMode));
+                format.setBackground(theme.bracketsNoMatchColor.get(darkMode));
                 sel.format = format;
                 QTextCursor cursor = textCursor();
                 cursor.setPosition(errPos);
@@ -512,7 +546,7 @@ void CodeEditor::paintLineNumbers(QPaintEvent *event)
     QFontMetrics fm2(lineNoFont);
     int ascentDiff = fontMetrics().ascent() - fm2.ascent();
     painter.setFont(lineNoFont);
-    painter.fillRect(event->rect(), Themes::currentTheme.lineNumberbackground.get(darkMode));
+    painter.fillRect(event->rect(), theme.lineNumberbackground.get(darkMode));
 
     QTextBlock block = firstVisibleBlock();
     int blockNumber = block.blockNumber();
@@ -530,11 +564,13 @@ void CodeEditor::paintLineNumbers(QPaintEvent *event)
             int textTop = top + ascentDiff;
 
             if (errorLines.contains(blockNumber)) {
-                painter.setPen(Themes::currentTheme.errorColor.get(darkMode));
+                painter.setPen(theme.errorColor.get(darkMode));
+            } else if (warningLines.contains(blockNumber)) {
+                painter.setPen(theme.warningColor.get(darkMode));
             } else if (blockNumber == curLine) {
-                painter.setPen(Themes::currentTheme.foregroundActiveColor.get(darkMode));
+                painter.setPen(theme.foregroundActiveColor.get(darkMode));
             } else {
-                painter.setPen(Themes::currentTheme.foregroundInactiveColor.get(darkMode));
+                painter.setPen(theme.foregroundInactiveColor.get(darkMode));
             }
 
             painter.drawText(0, textTop, lineNumbers->width(), fm2.height(),
@@ -564,7 +600,7 @@ QColor CodeEditor::heatColor(double ratio)
 {
 //return interpolate(darkMode?QColor(191, 0, 0):QColor(Qt::red).lighter(110), QColor(Qt::transparent), ratio);
 //    QColor bg =  darkMode?QColor(0x26, 0x26, 0x26):Qt::white;
-    QColor bg = Themes::currentTheme.backgroundColor.get(darkMode);
+    QColor bg = theme.backgroundColor.get(darkMode);
     bg.setAlpha(50);
     return interpolate(darkMode?QColor(191, 0, 0):QColor(Qt::red).lighter(110), bg, ratio);
 }
@@ -580,7 +616,7 @@ void CodeEditor::paintDebugInfo(QPaintEvent *event)
     int heightDiff = (origFontHeight-fm2.height());
     painter.setFont(lineNoFont);
 
-    painter.fillRect(event->rect(), Themes::currentTheme.backgroundColor.get(darkMode));
+    painter.fillRect(event->rect(), theme.backgroundColor.get(darkMode));
 
     // TODO: This should be pre-computed only once and stored in each block.
     // Statistics should not be recounted at eack redraw...
@@ -592,7 +628,7 @@ void CodeEditor::paintDebugInfo(QPaintEvent *event)
 
     int curLine = textCursor().blockNumber();
 
-    painter.setPen(Themes::currentTheme.foregroundActiveColor.get(darkMode));
+    painter.setPen(theme.foregroundActiveColor.get(darkMode));
     while (block.isValid() && top <= event->rect().bottom()) {
         BracketData* bd = static_cast<BracketData*>(block.userData());
         if (block.isVisible() && bottom >= event->rect().top() && bd->d.hasData()) {
@@ -623,7 +659,7 @@ void CodeEditor::paintDebugInfo(QPaintEvent *event)
         ++blockNumber;
     }
 
-    painter.setPen(Themes::currentTheme.foregroundInactiveColor.get(darkMode));
+    painter.setPen(theme.foregroundInactiveColor.get(darkMode));
     painter.drawLine(0,0,0,event->rect().bottom());
 }
 
@@ -639,9 +675,9 @@ void CodeEditor::paintHeader(QPaintEvent *event)
     painter.setFont(lineNoFont);
 
 
-    painter.fillRect(event->rect(), Themes::currentTheme.backgroundColor.get(darkMode));
+    painter.fillRect(event->rect(), theme.backgroundColor.get(darkMode));
     int baseX = debugInfo->geometry().x();
-    painter.setPen(Themes::currentTheme.textColor.get(darkMode));
+    painter.setPen(theme.textColor.get(darkMode));
     painter.drawText(baseX, heightDiff/2, DEBUG_TAB_SIZE, debugInfoOffset(), Qt::AlignCenter, "Cons");
     painter.drawText(baseX + DEBUG_TAB_SIZE, heightDiff/2, DEBUG_TAB_SIZE, debugInfoOffset(), Qt::AlignCenter, "Vars");
     painter.drawText(baseX + DEBUG_TAB_SIZE*2, heightDiff/2, DEBUG_TAB_SIZE, debugInfoOffset(), Qt::AlignCenter, "Time");
@@ -652,6 +688,7 @@ void CodeEditor::setEditorFont(QFont& font)
     setFont(font);
     document()->setDefaultFont(font);
     highlighter->setEditorFont(font);
+    setIndentSize(indentSize);
     highlighter->rehighlight();
 }
 
@@ -672,7 +709,6 @@ bool CodeEditor::eventFilter(QObject *, QEvent *ev)
         evPos = QPoint(evPos.x()-lineNumbersWidth(),evPos.y());
         if (evPos.x() >= 0) {
             QTextCursor cursor = cursorForPosition(evPos);
-            cursor.movePosition(QTextCursor::PreviousCharacter);
             bool foundError = false;
             foreach (CodeEditorError cee, errors) {
                 if (cursor.position() >= cee.startPos && cursor.position() <= cee.endPos) {
@@ -716,29 +752,33 @@ void CodeEditor::cut()
 
 void CodeEditor::checkFile(const QVector<MiniZincError>& mznErrors)
 {
+    auto errorColor = theme.errorColor.get(darkMode);
+    auto warningColor = theme.warningColor.get(darkMode);
+
     QList<QTextEdit::ExtraSelection> allExtraSels = extraSelections();
 
     QList<QTextEdit::ExtraSelection> extraSelections;
     foreach (QTextEdit::ExtraSelection sel, allExtraSels) {
-        if (sel.format.underlineColor()!=Qt::red) {
+        if (sel.format.underlineColor() != errorColor && sel.format.underlineColor() != warningColor) {
             extraSelections.append(sel);
         }
     }
 
     errors.clear();
     errorLines.clear();
-    for (unsigned int i=0; i<mznErrors.size(); i++) {
+    warningLines.clear();
+    for (auto& it : mznErrors) {
         QTextEdit::ExtraSelection sel;
         QTextCharFormat format = sel.format;
         format.setUnderlineStyle(QTextCharFormat::WaveUnderline);
-        format.setUnderlineColor(Themes::currentTheme.errorColor.get(darkMode));
-        QTextBlock block = document()->findBlockByNumber(mznErrors[i].first_line-1);
-        QTextBlock endblock = document()->findBlockByNumber(mznErrors[i].last_line-1);
+        format.setUnderlineColor(it.isWarning ? warningColor : errorColor);
+        QTextBlock block = document()->findBlockByNumber(it.first_line-1);
+        QTextBlock endblock = document()->findBlockByNumber(it.last_line-1);
         if (block.isValid() && endblock.isValid()) {
             QTextCursor cursor = textCursor();
             cursor.setPosition(block.position());
-            int firstCol = mznErrors[i].first_col < mznErrors[i].last_col ? (mznErrors[i].first_col-1) : (mznErrors[i].last_col-1);
-            int lastCol = mznErrors[i].first_col < mznErrors[i].last_col ? (mznErrors[i].last_col) : (mznErrors[i].first_col);
+            int firstCol = it.first_col < it.last_col ? (it.first_col-1) : (it.last_col-1);
+            int lastCol = it.first_col < it.last_col ? (it.last_col) : (it.first_col);
             cursor.movePosition(QTextCursor::NextCharacter, QTextCursor::MoveAnchor, firstCol);
             int startPos = cursor.position();
             cursor.setPosition(endblock.position(), QTextCursor::KeepAnchor);
@@ -747,12 +787,67 @@ void CodeEditor::checkFile(const QVector<MiniZincError>& mznErrors)
             sel.cursor = cursor;
             sel.format = format;
             extraSelections.append(sel);
-            CodeEditorError cee(startPos,endPos,mznErrors[i].msg);
+            CodeEditorError cee(startPos, endPos, QString(it.isWarning ? "Warning: %1" : "Error: %1").arg(it.msg));
             errors.append(cee);
-            for (int j=mznErrors[i].first_line; j<=mznErrors[i].last_line; j++) {
-                errorLines.insert(j-1);
+            for (int j=it.first_line; j<=it.last_line; j++) {
+                if (it.isWarning) {
+                    warningLines.insert(j - 1);
+                } else {
+                    errorLines.insert(j - 1);
+                }
             }
         }
     }
     setExtraSelections(extraSelections);
+}
+
+void CodeEditor::shiftLeft()
+{
+    shiftSelected(-1);
+}
+
+void CodeEditor::shiftRight()
+{
+    shiftSelected(1);
+}
+
+void CodeEditor::shiftSelected(int amount)
+{
+    auto origCursor = textCursor();
+    origCursor.setKeepPositionOnInsert(true);
+    QTextCursor cursor = textCursor();
+    QTextBlock block = document()->findBlock(cursor.selectionStart());
+    QTextBlock endblock = document()->findBlock(cursor.selectionEnd());
+    bool atBlockStart = cursor.selectionEnd() == endblock.position();
+    if (block==endblock || !atBlockStart)
+        endblock = endblock.next();
+    cursor.beginEditBlock();
+    do {
+        auto position = block.position();
+        cursor.setPosition(position);
+        auto indentation = 0;
+        for (auto c : block.text()) {
+            if (c == '\t') {
+                indentation = indentSize * ((indentation + indentSize) / indentSize);
+            } else if (c.isSpace()) {
+                indentation++;
+            } else {
+                break;
+            }
+            position++;
+        }
+        cursor.setPosition(position, QTextCursor::KeepAnchor);
+        auto newIndent = std::max(0, indentation + indentSize * amount);
+        if (useTabs) {
+            cursor.insertText(
+                        QString("\t").repeated(newIndent / indentSize) +
+                        QString(" ").repeated(newIndent % indentSize));
+        } else {
+            cursor.insertText(QString(" ").repeated(newIndent));
+        }
+        block = block.next();
+    } while (block.isValid() && block != endblock);
+    cursor.endEditBlock();
+    origCursor.setKeepPositionOnInsert(false);
+    setTextCursor(origCursor);
 }

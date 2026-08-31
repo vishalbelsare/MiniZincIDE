@@ -29,9 +29,11 @@
 #include "moocsubmission.h"
 #include "highlighter.h"
 #include "exception.h"
+#include "ideutils.h"
+#include "preferencesdialog.h"
 
-#include "../cp-profiler/src/cpprofiler/execution.hh"
-#include "../cp-profiler/src/cpprofiler/options.hh"
+#include "cp-profiler/src/cpprofiler/execution.hh"
+#include "cp-profiler/src/cpprofiler/options.hh"
 
 #include <QtGlobal>
 
@@ -40,13 +42,10 @@
 MainWindow::MainWindow(const QString& project) :
     ui(new Ui::MainWindow),
     curEditor(nullptr),
-    curHtmlWindow(-1),
     code_checker(nullptr),
     tmpDir(nullptr),
     saveBeforeRunning(false),
-    outputBuffer(nullptr),
-    processRunning(false),
-    currentSolverConfig(-1)
+    processRunning(false)
 {
     init(project);
 }
@@ -54,13 +53,10 @@ MainWindow::MainWindow(const QString& project) :
 MainWindow::MainWindow(const QStringList& files) :
     ui(new Ui::MainWindow),
     curEditor(nullptr),
-    curHtmlWindow(-1),
     code_checker(nullptr),
     tmpDir(nullptr),
     saveBeforeRunning(false),
-    outputBuffer(nullptr),
-    processRunning(false),
-    currentSolverConfig(-1)
+    processRunning(false)
 {
     init(QString());
     for (int i=0; i<files.size(); i++)
@@ -76,7 +72,7 @@ void MainWindow::showWindowMenu()
     for (QSet<MainWindow*>::iterator it = IDE::instance()->mainWindows.begin();
          it != IDE::instance()->mainWindows.end(); ++it) {
         QAction* windowAction = ui->menuWindow->addAction((*it)->windowTitle());
-        QVariant v = qVariantFromValue(static_cast<void*>(*it));
+        QVariant v = QVariant::fromValue(static_cast<void*>(*it));
         windowAction->setData(v);
         windowAction->setCheckable(true);
         if (*it == this) {
@@ -106,11 +102,9 @@ void MainWindow::init(const QString& projectFile)
     ui->tabWidget->removeTab(0);
 #ifndef Q_OS_MAC
     ui->menuFile->addAction(ui->actionQuit);
-#else
-    if (hasDarkMode()) {
-        ui->menuView->removeAction(ui->actionDark_mode);
-    }
 #endif
+
+    setCorner(Qt::BottomRightCorner, Qt::RightDockWidgetArea);
 
     // initialise find widget
     ui->findFrame->hide();
@@ -145,21 +139,13 @@ void MainWindow::init(const QString& projectFile)
 
     ui->toolBar->insertWidget(solverConfComboAction, runButton);
 
-    ui->outputConsole->installEventFilter(this);
-
-    auto palette = ui->outputConsole->palette();
-    palette.setColor(QPalette::Text, Themes::currentTheme.textColor.get(darkMode));
-    palette.setColor(QPalette::Base, Themes::currentTheme.backgroundColor.get(darkMode));
-    ui->outputConsole->setPalette(palette);
-
-
     setAcceptDrops(true);
     setAttribute(Qt::WA_DeleteOnClose, true);
     minimizeAction = new QAction("&Minimize",this);
-    minimizeAction->setShortcut(Qt::CTRL+Qt::Key_M);
+    minimizeAction->setShortcut(Qt::CTRL | Qt::Key_M);
 #ifdef Q_OS_MAC
-    connect(ui->menuWindow, SIGNAL(aboutToShow()), this, SLOT(showWindowMenu()));
-    connect(ui->menuWindow, SIGNAL(triggered(QAction*)), this, SLOT(windowMenuSelected(QAction*)));
+    connect(ui->menuWindow, &QMenu::aboutToShow, this, &MainWindow::showWindowMenu);
+    connect(ui->menuWindow, &QMenu::triggered, this, &MainWindow::windowMenuSelected);
     ui->menuWindow->addAction(minimizeAction);
     ui->menuWindow->addSeparator();
 #else
@@ -177,27 +163,27 @@ void MainWindow::init(const QString& projectFile)
     paramDialog = new ParamDialog(this);
 
     fakeRunAction = new QAction(this);
-    fakeRunAction->setShortcut(Qt::CTRL+Qt::Key_R);
+    fakeRunAction->setShortcut(Qt::CTRL | Qt::Key_R);
     fakeRunAction->setEnabled(true);
     this->addAction(fakeRunAction);
 
     fakeCompileAction = new QAction(this);
-    fakeCompileAction->setShortcut(Qt::CTRL+Qt::Key_B);
+    fakeCompileAction->setShortcut(Qt::CTRL | Qt::Key_B);
     fakeCompileAction->setEnabled(true);
     this->addAction(fakeCompileAction);
 
     fakeStopAction = new QAction(this);
-    fakeStopAction->setShortcut(Qt::CTRL+Qt::Key_E);
+    fakeStopAction->setShortcut(Qt::CTRL | Qt::Key_E);
     fakeStopAction->setEnabled(true);
     this->addAction(fakeStopAction);
 
     updateRecentProjects("");
     updateRecentFiles("");
-    connect(ui->menuRecent_Files, SIGNAL(triggered(QAction*)), this, SLOT(recentFileMenuAction(QAction*)));
-    connect(ui->menuRecent_Projects, SIGNAL(triggered(QAction*)), this, SLOT(recentProjectMenuAction(QAction*)));
+    connect(ui->menuRecent_Files, &QMenu::triggered, this, &MainWindow::recentFileMenuAction);
+    connect(ui->menuRecent_Projects, &QMenu::triggered, this, &MainWindow::recentProjectMenuAction);
 
-    connect(ui->tabWidget, SIGNAL(tabCloseRequested(int)), this, SLOT(tabCloseRequest(int)));
-    connect(ui->tabWidget, SIGNAL(currentChanged(int)), this, SLOT(tabChange(int)));
+    connect(ui->tabWidget, &QTabWidget::tabCloseRequested, this, &MainWindow::tabCloseRequest);
+    connect(ui->tabWidget, &QTabWidget::currentChanged, this, &MainWindow::tabChange);
 
     progressBar = new QProgressBar;
     progressBar->setRange(0, 100);
@@ -215,28 +201,33 @@ void MainWindow::init(const QString& projectFile)
 
     ui->actionSubmit_to_MOOC->setVisible(false);
 
-    connect(ui->outputConsole, SIGNAL(anchorClicked(QUrl)), this, SLOT(errorClicked(QUrl)));
+    connect(ui->outputWidget, &OutputWidget::anchorClicked, this, &MainWindow::anchorClicked);
 
     QSettings settings;
     settings.beginGroup("MainWindow");
-
-    QFont defaultFont;
-    defaultFont.setFamily("Menlo");
-    if (!defaultFont.exactMatch()) {
-        defaultFont.setFamily("Consolas");
-    }
-    if (!defaultFont.exactMatch()) {
-        defaultFont.setFamily("Courier New");
-    }
-    defaultFont.setStyleHint(QFont::TypeWriter);
-    defaultFont.setPointSize(13);
-    editorFont.fromString(settings.value("editorFont", defaultFont.toString()).value<QString>());
-    darkMode = settings.value("darkMode", false).value<bool>();
-    ui->actionDark_mode->setChecked(darkMode);
-    on_actionDark_mode_toggled(darkMode);
-    ui->outputConsole->setFont(editorFont);
+    editorFont = IDEUtils::fontFromString(settings.value("editorFont").toString());
+    auto zoom = settings.value("zoom", 100).toInt();
+    editorFont.setPointSize(editorFont.pointSize() * zoom / 100);
+    initTheme();
+    ui->outputWidget->setBrowserFont(editorFont);
     resize(settings.value("size", QSize(800, 600)).toSize());
     move(settings.value("pos", QPoint(100, 100)).toPoint());
+
+    auto frameGeom = frameGeometry();
+    bool positionValid = false;
+    for (auto* screen: QGuiApplication::screens()) {
+        auto geom = screen->availableGeometry();
+        if (geom.intersects(frameGeom)) {
+            positionValid = true;
+            break;
+        }
+    }
+    if (!positionValid) {
+        // Window is outside of view
+        resize(800, 600);
+        move(100, 100);
+    }
+
     if (settings.value("toolbarHidden", false).toBool()) {
         on_actionHide_tool_bar_triggered();
     }
@@ -248,24 +239,31 @@ void MainWindow::init(const QString& projectFile)
     ui->check_case->setChecked(settings.value("findCaseSensitive", false).toBool());
     settings.endGroup();
 
+    settings.beginGroup("ide");
+    indentSize = settings.value("indentSize", 2).toInt();
+    useTabs = settings.value("indentTabs", false).toBool();
+    settings.endGroup();
+
     IDE::instance()->setEditorFont(editorFont);
 
     settings.beginGroup("minizinc");
     QString mznDistribPath = settings.value("mznpath","").toString();
     settings.endGroup();
     auto& driver = MznDriver::get();
-    try {
-        driver.setLocation(mznDistribPath);
-    } catch (Exception& e) {
-        int ret = QMessageBox::warning(this, "MiniZinc IDE",
-                                       e.message() + "\nDo you want to open the settings dialog?",
-                                       QMessageBox::Ok | QMessageBox::Cancel);
-        if (ret == QMessageBox::Ok)
-            on_actionManage_solvers_triggered();
+    if (!driver.isValid()) {
+        try {
+            driver.setLocation(mznDistribPath);
+        } catch (Exception& e) {
+            int ret = QMessageBox::warning(this, "MiniZinc IDE",
+                                           e.message() + "\nDo you want to open the settings dialog?",
+                                           QMessageBox::Ok | QMessageBox::Cancel);
+            if (ret == QMessageBox::Ok)
+                on_actionManage_solvers_triggered();
+        }
     }
     ui->config_window->init();
 
-    connect(QApplication::clipboard(), SIGNAL(dataChanged()), this, SLOT(onClipboardChanged()));
+    connect(QApplication::clipboard(), &QClipboard::dataChanged, this, &MainWindow::onClipboardChanged);
 
     ui->projectExplorerDockWidget->hide();
     ui->configWindow_dockWidget->hide();
@@ -306,6 +304,7 @@ void MainWindow::updateUiProcessRunning(bool pr)
         fakeRunAction->setEnabled(true);
         ui->actionRun->setEnabled(false);
         ui->actionProfile_compilation->setEnabled(false);
+        ui->actionProfile_search->setEnabled(false);
         fakeCompileAction->setEnabled(true);
         ui->actionCompile->setEnabled(false);
         fakeStopAction->setEnabled(false);
@@ -326,7 +325,7 @@ void MainWindow::updateUiProcessRunning(bool pr)
         }
         fakeRunAction->setEnabled(! (isMzn || isFzn || isData));
         ui->actionRun->setEnabled(isMzn || isFzn || isData);
-        ui->actionProfile_compilation->setEnabled((!isPlayground && isMzn) || isData);
+        ui->actionProfile_compilation->setEnabled(isMzn || isData);
         ui->actionProfile_search->setEnabled(isMzn || isFzn || isData);
         fakeCompileAction->setEnabled(!(isMzn||isData));
         ui->actionCompile->setEnabled(isMzn||isData);
@@ -341,6 +340,7 @@ void MainWindow::updateUiProcessRunning(bool pr)
 MainWindow::~MainWindow()
 {
     delete code_checker;
+    delete server;
     for (int i=0; i<cleanupTmpDirs.size(); i++) {
         delete cleanupTmpDirs[i];
     }
@@ -367,14 +367,12 @@ void MainWindow::createEditor(const QString& path, bool openAsModified, bool isN
     bool large = false;
     QString fileContents;
     QString absPath = QFileInfo(path).canonicalFilePath();
-    if (isNewFile) {
-        if (path=="Playground") {
-            absPath=path;
-            fileContents="% Use this editor as a MiniZinc scratch book\n";
-            openAsModified=false;
-        } else {
-            absPath = QString("Untitled")+QString().setNum(newFileCounter++)+path;
-        }
+    if (isNewFile && path == "Playground") {
+        absPath = path;
+        fileContents = "% Use this editor as a MiniZinc scratch book\n";
+        openAsModified = false;
+    } else if (isNewFile && path.startsWith(".")) {
+        absPath = QString("Untitled")+QString().setNum(newFileCounter++)+path;
     } else if (path.isEmpty()) {
         absPath = path;
         // Do nothing
@@ -387,6 +385,9 @@ void MainWindow::createEditor(const QString& path, bool openAsModified, bool isN
                                  "Could not open file "+path,
                                  QMessageBox::Ok);
             return;
+        }
+        if (isNewFile) {
+            absPath = QFileInfo(path).fileName();
         }
     } else {
         if (absPath.isEmpty()) {
@@ -408,7 +409,8 @@ void MainWindow::createEditor(const QString& path, bool openAsModified, bool isN
                 closeTab = 0;
             }
         }
-        CodeEditor* ce = new CodeEditor(doc,absPath,isNewFile,large,editorFont,darkMode,ui->tabWidget,this);
+        auto& theme = IDE::instance()->themeManager->current();
+        CodeEditor* ce = new CodeEditor(doc,absPath,isNewFile,large,editorFont,indentSize,useTabs,theme,darkMode,ui->tabWidget,this);
         if (readOnly || ce->filename == "_coursera" || ce->filename.endsWith(".mzc"))
             ce->setReadOnly(true);
         int tab = ui->tabWidget->addTab(ce, ce->filename);
@@ -423,9 +425,17 @@ void MainWindow::createEditor(const QString& path, bool openAsModified, bool isN
             curEditor->document()->setPlainText(fileContents);
             curEditor->document()->setModified(openAsModified);
             tabChange(ui->tabWidget->currentIndex());
+            auto* history = getProject().history();
+            if (history != nullptr) {
+                history->updateFileContents(absPath, fileContents);
+            }
         } else if (doc) {
             if (!absPath.endsWith(".fzn")) {
                 getProject().add(absPath);
+                auto* history = getProject().history();
+                if (history != nullptr) {
+                    history->updateFileContents(absPath, doc->toPlainText());
+                }
             }
             IDE::instance()->registerEditor(absPath,curEditor);
         }
@@ -584,7 +594,6 @@ void MainWindow::closeEvent(QCloseEvent* e) {
 
     QSettings settings;
     settings.beginGroup("MainWindow");
-    settings.setValue("editorFont", editorFont.toString());
     settings.setValue("darkMode", darkMode);
     settings.setValue("size", size());
     settings.setValue("pos", pos());
@@ -615,33 +624,23 @@ void MainWindow::dropEvent(QDropEvent* event) {
     event->acceptProposedAction();
 }
 
-#ifdef Q_OS_MAC
-void MainWindow::paintEvent(QPaintEvent *) {
-    if (hasDarkMode()) {
-        bool newDark = isDark();
-        if (newDark != darkMode) {
-            on_actionDark_mode_toggled(newDark);
-        }
-    }
-}
-#endif
-
 void MainWindow::tabChange(int tab) {
     if (curEditor) {
-        disconnect(ui->actionCopy, SIGNAL(triggered()), curEditor, SLOT(copy()));
-        disconnect(ui->actionPaste, SIGNAL(triggered()), curEditor, SLOT(paste()));
-        disconnect(ui->actionCut, SIGNAL(triggered()), curEditor, SLOT(cut()));
-        disconnect(ui->actionUndo, SIGNAL(triggered()), curEditor, SLOT(undo()));
-        disconnect(ui->actionRedo, SIGNAL(triggered()), curEditor, SLOT(redo()));
-        disconnect(curEditor, SIGNAL(copyAvailable(bool)), ui->actionCopy, SLOT(setEnabled(bool)));
-        disconnect(curEditor, SIGNAL(copyAvailable(bool)), ui->actionCut, SLOT(setEnabled(bool)));
-        disconnect(curEditor->document(), SIGNAL(modificationChanged(bool)),
-                   this, SLOT(setWindowModified(bool)));
-        disconnect(curEditor->document(), SIGNAL(undoAvailable(bool)),
-                   ui->actionUndo, SLOT(setEnabled(bool)));
-        disconnect(curEditor->document(), SIGNAL(redoAvailable(bool)),
-                   ui->actionRedo, SLOT(setEnabled(bool)));
-        disconnect(curEditor, SIGNAL(cursorPositionChanged()), this, SLOT(editor_cursor_position_changed()));
+        disconnect(ui->actionCopy, &QAction::triggered, curEditor, &CodeEditor::copy);
+        disconnect(ui->actionPaste, &QAction::triggered, curEditor, &CodeEditor::paste);
+        disconnect(ui->actionCut, &QAction::triggered, curEditor, &CodeEditor::cut);
+        disconnect(ui->actionSelect_All, &QAction::triggered, curEditor, &CodeEditor::selectAll);
+        disconnect(ui->actionUndo, &QAction::triggered, curEditor, &CodeEditor::undo);
+        disconnect(ui->actionRedo, &QAction::triggered, curEditor, &CodeEditor::redo);
+        disconnect(curEditor, &CodeEditor::copyAvailable, ui->actionCopy, &QAction::setEnabled);
+        disconnect(curEditor, &CodeEditor::copyAvailable, ui->actionCut, &QAction::setEnabled);
+        disconnect(curEditor->document(), &QTextDocument::modificationChanged,
+                   this, &MainWindow::setWindowModified);
+        disconnect(curEditor->document(), &QTextDocument::undoAvailable,
+                   ui->actionUndo, &QAction::setEnabled);
+        disconnect(curEditor->document(), &QTextDocument::redoAvailable,
+                   ui->actionRedo, &QAction::setEnabled);
+        disconnect(curEditor, &CodeEditor::cursorPositionChanged, this, &MainWindow::editor_cursor_position_changed);
         disconnect(code_checker, &CodeChecker::finished, curEditor, &CodeEditor::checkFile);
         disconnect(curEditor, &CodeEditor::changedDebounced, this, &MainWindow::check_code);
     }
@@ -651,21 +650,21 @@ void MainWindow::tabChange(int tab) {
         ui->findFrame->hide();
     } else {
         setEditorMenuItemsEnabled(true);
-        connect(ui->actionCopy, SIGNAL(triggered()), curEditor, SLOT(copy()));
-        connect(ui->actionPaste, SIGNAL(triggered()), curEditor, SLOT(paste()));
-        connect(ui->actionCut, SIGNAL(triggered()), curEditor, SLOT(cut()));
-        connect(ui->actionSelect_All, SIGNAL(triggered()), curEditor, SLOT(selectAll()));
-        connect(ui->actionUndo, SIGNAL(triggered()), curEditor, SLOT(undo()));
-        connect(ui->actionRedo, SIGNAL(triggered()), curEditor, SLOT(redo()));
-        connect(curEditor, SIGNAL(copyAvailable(bool)), ui->actionCopy, SLOT(setEnabled(bool)));
-        connect(curEditor, SIGNAL(copyAvailable(bool)), ui->actionCut, SLOT(setEnabled(bool)));
-        connect(curEditor->document(), SIGNAL(modificationChanged(bool)),
-                this, SLOT(setWindowModified(bool)));
-        connect(curEditor->document(), SIGNAL(undoAvailable(bool)),
-                ui->actionUndo, SLOT(setEnabled(bool)));
-        connect(curEditor->document(), SIGNAL(redoAvailable(bool)),
-                ui->actionRedo, SLOT(setEnabled(bool)));
-        connect(curEditor, SIGNAL(cursorPositionChanged()), this, SLOT(editor_cursor_position_changed()));
+        connect(ui->actionCopy, &QAction::triggered, curEditor, &CodeEditor::copy);
+        connect(ui->actionPaste, &QAction::triggered, curEditor, &CodeEditor::paste);
+        connect(ui->actionCut, &QAction::triggered, curEditor, &CodeEditor::cut);
+        connect(ui->actionSelect_All, &QAction::triggered, curEditor, &CodeEditor::selectAll);
+        connect(ui->actionUndo, &QAction::triggered, curEditor, &CodeEditor::undo);
+        connect(ui->actionRedo, &QAction::triggered, curEditor, &CodeEditor::redo);
+        connect(curEditor, &CodeEditor::copyAvailable, ui->actionCopy, &QAction::setEnabled);
+        connect(curEditor, &CodeEditor::copyAvailable, ui->actionCut, &QAction::setEnabled);
+        connect(curEditor->document(), &QTextDocument::modificationChanged,
+                this, &MainWindow::setWindowModified);
+        connect(curEditor->document(), &QTextDocument::undoAvailable,
+                ui->actionUndo, &QAction::setEnabled);
+        connect(curEditor->document(), &QTextDocument::redoAvailable,
+                ui->actionRedo, &QAction::setEnabled);
+        connect(curEditor, &CodeEditor::cursorPositionChanged, this, &MainWindow::editor_cursor_position_changed);
         connect(code_checker, &CodeChecker::finished, curEditor, &CodeEditor::checkFile);
         connect(curEditor, &CodeEditor::changedDebounced, this, &MainWindow::check_code);
         setWindowModified(curEditor->document()->isModified());
@@ -736,19 +735,15 @@ void MainWindow::on_actionOpen_triggered()
 
 void MainWindow::addOutput(const QString& s, bool html)
 {
-    QTextCursor cursor = ui->outputConsole->textCursor();
-    cursor.movePosition(QTextCursor::End);
-    ui->outputConsole->setTextCursor(cursor);
     if (html) {
-        cursor.insertHtml(s+"<br />");
+        ui->outputWidget->addHtml(s);
     } else {
-        cursor.insertText(s);
+        ui->outputWidget->addText(s);
     }
 }
 
 void MainWindow::on_actionRun_triggered()
 {
-    curHtmlWindow = -1;
     compileOrRun(CM_RUN);
 }
 
@@ -761,6 +756,12 @@ void MainWindow::compileOrRun(
         const QStringList& extraArgs)
 {
     if (!promptSaveModified()) {
+        return;
+    }
+
+    if (curEditor != nullptr && curEditor->filepath.endsWith(".mzc.mzn") && cm == CM_COMPILE) {
+        // Compile the current checker
+        compileSolutionChecker(curEditor->filepath);
         return;
     }
 
@@ -781,6 +782,7 @@ void MainWindow::compileOrRun(
     auto dataFiles = data;
     auto checkerFile = checker;
     auto extraArguments = extraArgs;
+    QStringList inlineData;
 
     // If we didn't specify any data but the current file is a data file, use it
     if (dataFiles.isEmpty() && curEditor && (curEditor->filepath.endsWith(".dzn") || curEditor->filepath.endsWith(".json"))) {
@@ -788,7 +790,7 @@ void MainWindow::compileOrRun(
     }
 
     // Prompt for data if necessary
-    if (!getModelParameters(*solverConfig, modelFile, dataFiles, extraArguments)) {
+    if (!getModelParameters(*solverConfig, modelFile, dataFiles, extraArguments, inlineData)) {
         return;
     }
 
@@ -828,18 +830,18 @@ void MainWindow::compileOrRun(
     // Compile/run
     switch (cm) {
     case CM_RUN:
-        run(*solverConfig, modelFile, dataFiles, extraArguments);
+        run(*solverConfig, modelFile, dataFiles, extraArguments, inlineData);
         break;
     case CM_COMPILE:
-        compile(*solverConfig, modelFile, dataFiles, extraArguments);
+        compile(*solverConfig, modelFile, dataFiles, extraArguments, inlineData);
         break;
     case CM_PROFILE:
-        compile(*solverConfig, modelFile, dataFiles, extraArguments, true);
+        compile(*solverConfig, modelFile, dataFiles, extraArguments, inlineData, true);
         break;
     }
 }
 
-bool MainWindow::getModelParameters(const SolverConfiguration& sc, const QString& model, QStringList& data, QStringList& extraArgs)
+bool MainWindow::getModelParameters(const SolverConfiguration& sc, const QString& model, QStringList& data, const QStringList& extraArgs, QStringList& inlineData)
 {
     if (!requireMiniZinc()) {
         return false;
@@ -858,8 +860,7 @@ bool MainWindow::getModelParameters(const SolverConfiguration& sc, const QString
     try {
         auto result = p.run(checkConfig, args, QFileInfo(model).absolutePath());
 
-        QStringList additionalDataFiles;
-        QStringList additionalArgs;
+        QStringList additionalDataFiles = data;
         if (result.exitCode == 0) {
             auto jdoc = QJsonDocument::fromJson(result.stdOut.toUtf8());
             if (jdoc.isObject() && jdoc.object()["input"].isObject() && jdoc.object()["method"].isString()) {
@@ -879,20 +880,24 @@ bool MainWindow::getModelParameters(const SolverConfiguration& sc, const QString
                                     return false;
                                 }
                             } else {
-                                additionalArgs << "-D" << undefinedArgs[i] + "=" + params[i] + ";";
+                                inlineData << undefinedArgs[i] + " = " + params[i];
                             }
                         }
                     }
                 }
             } else {
-                addOutput("<p style='color:red'>Error when checking model parameters:</p>");
-                addOutput(result.stdErr, false);
+                ui->outputWidget->addText("Error when checking model parameters:\n", ui->outputWidget->errorCharFormat());
+                ui->outputWidget->addText(result.stdErr);
                 QMessageBox::critical(this, "Internal error", "Could not determine model parameters");
                 return false;
             }
         }
-        data << additionalDataFiles;
-        extraArgs << additionalArgs;
+        for (const auto& d : additionalDataFiles) {
+            if (!data.contains(d)) {
+                // Ensure we don't add the same data file twice
+                data << d;
+            }
+        }
         return true;
     } catch (ProcessError& e) {
          QMessageBox::critical(this, "MiniZinc IDE", e.message());
@@ -919,12 +924,15 @@ QString MainWindow::currentModelFile()
                 QFile modelFile(model);
                 if (modelFile.open(QIODevice::ReadWrite)) {
                     QTextStream ts(&modelFile);
+#if QT_VERSION < 0x060000
                     ts.setCodec("UTF-8");
+#endif
                     ts << curEditor->document()->toPlainText();
                     modelFile.close();
                 } else {
                     throw InternalError("Could not write temporary model file.");
                 }
+                curEditor->playgroundTempFile = model;
                 return model;
             }
         }
@@ -991,33 +999,14 @@ bool MainWindow::promptSaveModified()
 
 QString MainWindow::setElapsedTime(qint64 elapsed_t)
 {
-    int hours =  elapsed_t / 3600000;
-    int minutes = (elapsed_t % 3600000) / 60000;
-    int seconds = (elapsed_t % 60000) / 1000;
-    int msec = (elapsed_t % 1000);
-    QString elapsed;
-    if (hours > 0)
-        elapsed += QString().number(hours)+"h ";
-    if (hours > 0 || minutes > 0)
-        elapsed += QString().number(minutes)+"m ";
-    if (hours > 0 || minutes > 0 || seconds > 0)
-        elapsed += QString().number(seconds)+"s";
-    if (hours==0 && minutes==0)
-        elapsed += " "+QString().number(msec)+"msec";
+    auto elapsed = IDEUtils::formatTime(elapsed_t);
     QString timeLimit;
     auto sc = getCurrentSolverConfig();
     if (sc && sc->timeLimit > 0) {
         timeLimit += " / ";
-        int tl_hours = sc->timeLimit / 3600000;
-        int tl_minutes = (sc->timeLimit % 3600000) / 60000;
-        int tl_seconds = sc->timeLimit % 60000 / 1000;
-        if (tl_hours > 0)
-            timeLimit += QString().number(tl_hours)+"h ";
-        if (tl_hours > 0 || tl_minutes > 0)
-            timeLimit += QString().number(tl_minutes)+"m ";
-        timeLimit += QString().number(tl_seconds)+"s";
+        timeLimit += IDEUtils::formatTime(sc->timeLimit);
     }
-    statusLabel->setText(elapsed+timeLimit);
+    statusLabel->setText(elapsed + timeLimit);
     return elapsed;
 }
 
@@ -1032,45 +1021,83 @@ void MainWindow::statusTimerEvent(qint64 time)
     setElapsedTime(time);
 }
 
-void MainWindow::openJSONViewer(bool isJSONinitHandler, const QVector<SolveProcess::VisOutput>& output)
+void MainWindow::compileSolutionChecker(const QString& checker)
 {
-    if (curHtmlWindow==-1) {
-        QVector<VisWindowSpec> specs;
-        for (auto& item : output) {
-            specs << item.spec;
-        }
-        QFileInfo htmlWindowTitleFile(curFilePath);
-        HTMLWindow* htmlWindow = new HTMLWindow(specs, this, htmlWindowTitleFile.fileName());
-        curHtmlWindow = htmlWindow->getId();
-        htmlWindow->init();
-        connect(htmlWindow, SIGNAL(closeWindow(int)), this, SLOT(closeHTMLWindow(int)));
-        htmlWindow->show();
+    if (!requireMiniZinc()) {
+        return;
     }
-    for (int i=0; i<output.size(); i++) {
-        if (htmlWindows[curHtmlWindow]) {
-            if (isJSONinitHandler) {
-                htmlWindows[curHtmlWindow]->initJSON(i, output[i].data);
-            } else {
-                htmlWindows[curHtmlWindow]->addSolution(i, output[i].data);
-            }
+
+    QFileInfo fi(checker);
+
+    QSettings settings;
+    settings.beginGroup("ide");
+    bool printCommand = settings.value("printCommand", false).toBool();
+    settings.endGroup();
+
+    auto proc = new MznProcess(this);
+    QStringList args;
+    args << "--compile-solution-checker"
+         << checker;
+    connect(this, &MainWindow::terminating, proc, [=] () {
+        proc->terminate();
+        proc->deleteLater();
+    });
+    connect(ui->actionStop, &QAction::triggered, proc, [=] () {
+        ui->actionStop->setDisabled(true);
+        proc->stop();
+        ui->outputWidget->addText("Stopped.");
+    });
+    connect(proc, &MznProcess::success, [=] (bool cancelled) {
+        if (!cancelled) {
+            openCompiledFzn(checker.left(checker.size() - 4));
         }
+        procFinished(0, proc->elapsedTime());
+        ui->outputWidget->endExecution(0, proc->elapsedTime());
+    });
+    connect(proc, &MznProcess::errorOutput, this, &MainWindow::on_minizincError);
+    connect(proc, &MznProcess::warningOutput, this, &MainWindow::on_minizincError);
+    connect(proc, &MznProcess::outputStdError, this, [=] (const QString& d) {
+        QTextCharFormat f;
+        f.setForeground(IDE::instance()->themeManager->current().commentColor.get(darkMode));
+        ui->outputWidget->addText(d, f, "Standard Error");
+    });
+    connect(proc, &MznProcess::finished, [=] () {
+        proc->deleteLater();
+    });
+    connect(proc, &MznProcess::failure, [=](int exitCode, MznProcess::FailureType e) {
+        if (e == MznProcess::FailedToStart) {
+            QMessageBox::critical(this, "MiniZinc IDE", "Failed to start MiniZinc. Check your path settings.");
+            exitCode = 0;
+        } else if (e != MznProcess::NonZeroExit) {
+            QMetaEnum metaEnum = QMetaEnum::fromType<MznProcess::FailureType>();
+            QMessageBox::critical(this, "MiniZinc IDE", "Unknown error while executing MiniZinc: " + QString(metaEnum.valueToKey(e)));
+        }
+        ui->outputWidget->endExecution(0, proc->elapsedTime());
+        procFinished(exitCode, proc->elapsedTime());
+    });
+    connect(proc, &MznProcess::timeUpdated, this, &MainWindow::statusTimerEvent);
+    updateUiProcessRunning(true);
+    ui->outputWidget->startExecution(QString("Compiling %1").arg(fi.fileName()));
+    proc->start(args, fi.canonicalPath());
+
+    if (printCommand) {
+        auto cmdMessage = QString("Command: %1\n").arg(proc->command());
+        ui->outputWidget->addText(cmdMessage, ui->outputWidget->infoCharFormat(), "Commands");
     }
 }
 
-void MainWindow::finishJSONViewer(qint64 time)
-{
-    if (curHtmlWindow >= 0 && htmlWindows[curHtmlWindow]) {
-        htmlWindows[curHtmlWindow]->finish(time);
-    }
-}
-
-void MainWindow::compile(const SolverConfiguration& sc, const QString& model, const QStringList& data, const QStringList& extraArgs, bool profile)
+void MainWindow::compile(const SolverConfiguration& sc, const QString& model, const QStringList& data, const QStringList& extraArgs, const QStringList& inlineData, bool profile)
 {
     if (!requireMiniZinc()) {
         return;
     }
 
     QFileInfo fi(model);
+
+    QSettings settings;
+    settings.beginGroup("ide");
+    bool printCommand = settings.value("printCommand", false).toBool();
+    settings.endGroup();
 
     QTemporaryDir* fznTmpDir = new QTemporaryDir;
     if (!fznTmpDir->isValid()) {
@@ -1080,52 +1107,71 @@ void MainWindow::compile(const SolverConfiguration& sc, const QString& model, co
     cleanupTmpDirs.append(fznTmpDir);
     QString fzn = fznTmpDir->path() + "/" + fi.baseName() + ".fzn";
 
-    auto compileProcess = new MznProcess(this);
+    auto proc = new MznProcess(this);
     QStringList args;
     args << "-c"
          << "-o" << fzn
          << model
          << data
          << extraArgs;
+    for (auto dzn : inlineData) {
+        args << "-D" << dzn;
+    }
     if (profile) {
         args << "--output-paths-to-stdout"
              << "--output-detailed-timing";
     }
-    auto* output = new QString;
-    auto* ts = new QTextStream(output);
-    auto* cancelled = new bool(false);
-    connect(this, &MainWindow::terminating, compileProcess, [=] () {
-        compileProcess->disconnect();
-        compileProcess->stop();
-        compileProcess->deleteLater();
+    connect(this, &MainWindow::terminating, proc, [=] () {
+        proc->terminate();
+        proc->deleteLater();
     });
-    connect(ui->actionStop, &QAction::triggered, compileProcess, [=] () {
+    connect(ui->actionStop, &QAction::triggered, proc, [=] () {
         ui->actionStop->setDisabled(true);
-        *cancelled = true;
-        compileProcess->stop();
-        addOutput("<div class='mznnotice'>Stopped.</div>");
+        proc->stop();
+        ui->outputWidget->addText("Stopped.");
     });
-    connect(compileProcess, &MznProcess::outputStdOut, [=] (const QString& data) {
-        *ts << data;
-    });
-    connect(compileProcess, &MznProcess::outputStdError, this, &MainWindow::outputStdErr);
-    connect(compileProcess, &MznProcess::success, [=] () {
-        if (!(*cancelled)) {
-            if (profile) {
-                profileCompiledFzn(*output);
-            } else {
+
+    if (profile) {
+        auto* timing = new QVector<TimingEntry>;
+        auto* paths = new QVector<PathEntry>;
+
+        connect(proc, &MznProcess::profilingOutput, [=] (const QVector<TimingEntry>& t) {
+            *timing << t;
+        });
+        connect(proc, &MznProcess::pathsOutput, [=] (const QVector<PathEntry>& p) {
+            *paths << p;
+        });
+
+        connect(proc, &MznProcess::success, [=] (bool cancelled) {
+            profileCompiledFzn(*timing, *paths);
+            procFinished(0, proc->elapsedTime());
+        });
+        connect(proc, &MznProcess::finished, [=] () {
+            delete timing;
+            delete paths;
+        });
+    } else {
+        connect(proc, &MznProcess::success, [=] (bool cancelled) {
+            if (!cancelled) {
                 openCompiledFzn(fzn);
             }
-        }
-        procFinished(0, compileProcess->elapsedTime());
+            procFinished(0, proc->elapsedTime());
+            ui->outputWidget->endExecution(0, proc->elapsedTime());
+        });
+    }
+    connect(proc, &MznProcess::statisticsOutput, ui->outputWidget, &OutputWidget::addStatistics);
+    connect(proc, &MznProcess::errorOutput, this, &MainWindow::on_minizincError);
+    connect(proc, &MznProcess::warningOutput, this, &MainWindow::on_minizincError);
+    connect(proc, &MznProcess::progressOutput, this, &MainWindow::on_progressOutput);
+    connect(proc, &MznProcess::outputStdError, this, [=] (const QString& d) {
+        QTextCharFormat f;
+        f.setForeground(IDE::instance()->themeManager->current().commentColor.get(darkMode));
+        ui->outputWidget->addText(d, f, "Standard Error");
     });
-    connect(compileProcess, &MznProcess::finished, [=] () {
-        delete ts;
-        delete output;
-        delete cancelled;
-        compileProcess->deleteLater();
+    connect(proc, &MznProcess::finished, [=] () {
+        proc->deleteLater();
     });
-    connect(compileProcess, &MznProcess::failure, [=](int exitCode, MznProcess::FailureType e) {
+    connect(proc, &MznProcess::failure, [=](int exitCode, MznProcess::FailureType e) {
         if (e == MznProcess::FailedToStart) {
             QMessageBox::critical(this, "MiniZinc IDE", "Failed to start MiniZinc. Check your path settings.");
             exitCode = 0;
@@ -1133,67 +1179,190 @@ void MainWindow::compile(const SolverConfiguration& sc, const QString& model, co
             QMetaEnum metaEnum = QMetaEnum::fromType<MznProcess::FailureType>();
             QMessageBox::critical(this, "MiniZinc IDE", "Unknown error while executing MiniZinc: " + QString(metaEnum.valueToKey(e)));
         }
-        procFinished(exitCode, compileProcess->elapsedTime());
+        ui->outputWidget->endExecution(0, proc->elapsedTime());
+        procFinished(exitCode, proc->elapsedTime());
     });
-    connect(compileProcess, &MznProcess::timeUpdated, this, &MainWindow::statusTimerEvent);
+    connect(proc, &MznProcess::timeUpdated, this, &MainWindow::statusTimerEvent);
     SolverConfiguration compileSc(sc);
     compileSc.outputTiming = false; // Remove solns2out options
-    addOutput(runMessage("Compiling", model, data, extraArgs));
     updateUiProcessRunning(true);
-    compileProcess->start(compileSc, args, fi.absolutePath());
+    QStringList files({QFileInfo(model).fileName()});
+    for (auto& d : data) {
+        files << QFileInfo(d).fileName();
+    }
+    auto label = files.join(", ").prepend("Compiling ");
+    if (!inlineData.isEmpty()) {
+        label.append(" with ");
+        label.append(inlineData.join(", "));
+    }
+    ui->outputWidget->startExecution(label);
+    proc->start(compileSc, args, fi.canonicalPath());
+
+    if (printCommand) {
+        auto cmdMessage = QString("Command: %1\n").arg(proc->command());
+        ui->outputWidget->addText(cmdMessage, ui->outputWidget->infoCharFormat(), "Commands");
+        auto confMessage = QString("Configuration:\n%1").arg(QString::fromUtf8(sc.toJSON()));
+        ui->outputWidget->addText(confMessage, ui->outputWidget->infoCharFormat(), "Commands");
+    }
 }
 
-void MainWindow::run(const SolverConfiguration& sc, const QString& model, const QStringList& data, const QStringList& extraArgs, QTextStream* ts)
+void MainWindow::run(const SolverConfiguration& sc, const QString& model, const QStringList& data, const QStringList& extraArgs, const QStringList& inlineData, QTextStream* ts)
 {
     if (!requireMiniZinc()) {
         return;
     }
 
+    QFileInfo fi(model);
+    auto workingDir = fi.canonicalPath();
+
     QSettings settings;
     settings.beginGroup("ide");
-    solutionLimit = settings.value("compressSolutions", 100).toInt();
+    int compressSolutions = settings.value("compressSolutions", 100).toInt();
+    bool printCommand = settings.value("printCommand", false).toBool();
     settings.endGroup();
 
-    solutionCount = 0;
-    hiddenSolutions.clear();
+    auto* proc = new MznProcess(this);
 
-    auto solveProcess = new SolveProcess(this);
+    connect(this, &MainWindow::terminating, proc, [=] () {
+        proc->terminate();
+        proc->deleteLater();
+    });
 
-    connect(this, &MainWindow::terminating, solveProcess, [=] () {
-        solveProcess->disconnect();
-        solveProcess->stop();
-        solveProcess->deleteLater();
-    });
-    connect(ui->actionStop, &QAction::triggered, solveProcess, [=] () {
-        ui->actionStop->setDisabled(true);
-        solveProcess->stop();
-        addOutput("<div class='mznnotice'>Stopped.</div>");
-    });
-    if (ts) {
-        connect(solveProcess, &SolveProcess::statisticOutput, [=](const QString& d) { *ts << d; });
-        connect(solveProcess, &SolveProcess::solutionOutput, [=](const QString& d) { *ts << d; });
-        connect(solveProcess, &SolveProcess::finalStatus, [=](const QString& d) { *ts << d; });
-        connect(solveProcess, &SolveProcess::fragment, [=](const QString& d) { *ts << d; });
+    QStringList args;
+    args << model
+         << data;
+    bool compiledChecker = false;
+    QStringList files;
+    for (auto& arg : args) {
+        QFileInfo fi(arg);
+        files << fi.fileName();
+        if (fi.suffix() == "mzc") {
+            compiledChecker = true;
+        }
+    }
+    args << extraArgs;
+    for (auto& dzn : inlineData) {
+        args << "-D" << dzn;
     }
 
-    connect(solveProcess, &SolveProcess::statisticOutput, [=](const QString& d) { addOutput(d, false); });
-    connect(solveProcess, &SolveProcess::solutionOutput, this, &MainWindow::on_solutionOutput);
-    connect(solveProcess, &SolveProcess::finalStatus, this, &MainWindow::on_finalStatus);
-    connect(solveProcess, &SolveProcess::fragment, this, &MainWindow::on_fragment);
-    connect(solveProcess, &SolveProcess::progressOutput, this, &MainWindow::on_progressOutput);
+    QString label = "Running ";
+    label.append(files.join(", "));
+    if (!inlineData.isEmpty()) {
+        label.append(" with ").append(inlineData.join(", "));
+    }
 
-    connect(solveProcess, &SolveProcess::htmlOutput, [=](const QString& html) {
-        addOutput(html, true);
+    if (sc.solverDefinition.isGUIApplication) {
+        // Detach GUI app
+        auto* failureCtx = new QObject(this);
+        ui->outputWidget->startExecution(label + " (detached)");
+        ui->outputWidget->addText("Process will continue running detached from the IDE.\n", ui->outputWidget->commentCharFormat());
+        connect(proc, &MznProcess::started, this, [=] () {
+            ui->outputWidget->endExecution(0, proc->elapsedTime());
+            procFinished(0);
+            delete failureCtx; // Disconnect the failure handler
+        });
+        connect(proc, &MznProcess::failure, failureCtx, [=](int exitCode, MznProcess::FailureType e) {
+            if (e == MznProcess::FailedToStart) {
+                QMessageBox::critical(this, "MiniZinc IDE", "Failed to start MiniZinc. Check your path settings.");
+                exitCode = 0;
+            } else if (e != MznProcess::NonZeroExit) {
+                QMetaEnum metaEnum = QMetaEnum::fromType<MznProcess::FailureType>();
+                QMessageBox::critical(this, "MiniZinc IDE", "Unknown error while executing MiniZinc: " + QString(metaEnum.valueToKey(e)));
+            }
+            ui->outputWidget->endExecution(exitCode, proc->elapsedTime());
+            procFinished(exitCode, proc->elapsedTime());
+        });
+        connect(proc, &MznProcess::finished, proc, &QObject::deleteLater);
+        connect(proc, &MznProcess::finished, failureCtx, &QObject::deleteLater);
+
+        proc->start(sc, args, workingDir, ts == nullptr);
+        return;
+    }
+
+    connect(ui->actionStop, &QAction::triggered, proc, [=] () {
+        ui->actionStop->setDisabled(true);
+        proc->stop();
+        ui->outputWidget->addText("Stopped.\n", ui->outputWidget->noticeCharFormat());
     });
-    connect(solveProcess, &SolveProcess::jsonOutput, this, &MainWindow::openJSONViewer);
-    connect(solveProcess, &SolveProcess::outputStdError, this, &MainWindow::outputStdErr);
-    connect(solveProcess, &SolveProcess::success, [=]() {
-        procFinished(0, solveProcess->elapsedTime());
+    if (ts) {
+        // Write to a stream for the purposes of submission
+        // (also disables JSON streaming output)
+        connect(proc, &MznProcess::outputStdOut, [=](const QString& d) { *ts << d; });
+    }
+
+    connect(proc, &MznProcess::statisticsOutput, ui->outputWidget, &OutputWidget::addStatistics);
+    connect(proc, &MznProcess::solutionOutput, ui->outputWidget, &OutputWidget::addSolution);
+    connect(proc, &MznProcess::checkerOutput, ui->outputWidget, &OutputWidget::addCheckerOutput);
+    connect(proc, &MznProcess::errorOutput, this, &MainWindow::on_minizincError);
+    connect(proc, &MznProcess::warningOutput, this, [=] (const QJsonObject& error, bool fromChecker) {
+        if (!fromChecker || !compiledChecker) {
+            // Suppress warnings from compiled checkers
+            on_minizincError(error);
+        }
     });
-    connect(solveProcess, &MznProcess::finished, [=] () {
-        solveProcess->deleteLater();
+    connect(proc, &MznProcess::finalStatus, ui->outputWidget, &OutputWidget::addStatus);
+    connect(proc, &MznProcess::unknownOutput, [=](const QString& d) { ui->outputWidget->addText(d); });
+    connect(proc, &MznProcess::commentOutput, this, [=] (const QString& d) {
+        ui->outputWidget->addText(d, ui->outputWidget->commentCharFormat(), "Comments");
     });
-    connect(solveProcess, &MznProcess::failure, [=](int exitCode, MznProcess::FailureType e) {
+    connect(proc, &MznProcess::progressOutput, this, &MainWindow::on_progressOutput);
+    connect(proc, &MznProcess::traceOutput, this, [=] (const QString& section, const QVariant& message) {
+        if (section == "trace_exp") {
+            TextLayoutLock lock(ui->outputWidget);
+            auto obj = message.toJsonObject();
+            auto msg = obj["message"].toString();
+            QRegularExpression val("\\(≡.*?\\)");
+            QRegularExpressionMatchIterator val_i = val.globalMatch(msg);
+            int pos = 0;
+            auto loc = obj["location"].toObject();
+            auto link = locationToLink(loc["filename"].toString(),
+                    loc["firstLine"].toInt(),
+                    loc["firstColumn"].toInt(),
+                    loc["lastLine"].toInt(),
+                    loc["lastColumn"].toInt(),
+                    IDE::instance()->themeManager->current().warningColor.get(darkMode)
+                    );
+            auto prevLink = ui->outputWidget->lastTraceLoc(link);
+            if (prevLink != link) {
+                ui->outputWidget->addHtml(link, "trace");
+                ui->outputWidget->addText(":\n", "trace");
+            }
+
+            ui->outputWidget->addText("  ", ui->outputWidget->infoCharFormat(), "trace");
+            while (val_i.hasNext()) {
+                auto match = val_i.next();
+                if (match.capturedStart() > 0) {
+                    ui->outputWidget->addText(msg.mid(pos, match.capturedStart() - pos),
+                                              ui->outputWidget->infoCharFormat(), "trace");
+                }
+                ui->outputWidget->addText(match.captured(0), ui->outputWidget->commentCharFormat(), "trace");
+                pos = match.capturedEnd();
+            }
+            if (pos < msg.size()) {
+                ui->outputWidget->addText(msg.mid(pos, msg.size() - pos),
+                                          ui->outputWidget->infoCharFormat(), "trace");
+            }
+            ui->outputWidget->addText("\n", ui->outputWidget->infoCharFormat(), "trace");
+        } else {
+            auto text = message.toString();
+            if (!text.isEmpty()) {
+                ui->outputWidget->addTextToSection(section, text, ui->outputWidget->commentCharFormat());
+            }
+            if (vis_connector == nullptr && section.startsWith("mzn_vis_")) {
+                auto obj = message.toJsonObject();
+                startVisualisation(model, data, section, obj["url"].toString(), obj["userData"], proc);
+            }
+        }
+    });
+    connect(proc, &MznProcess::outputStdError, this, [=] (const QString& d) {
+        ui->outputWidget->addText(d, ui->outputWidget->commentCharFormat(), "Standard Error");
+    });
+    connect(proc, &MznProcess::success, [=]() {
+        ui->outputWidget->endExecution(0, proc->elapsedTime());
+        procFinished(0, proc->elapsedTime());
+    });
+    connect(proc, &MznProcess::finished, proc, &QObject::deleteLater);
+    connect(proc, &MznProcess::failure, [=](int exitCode, MznProcess::FailureType e) {
         if (e == MznProcess::FailedToStart) {
             QMessageBox::critical(this, "MiniZinc IDE", "Failed to start MiniZinc. Check your path settings.");
             exitCode = 0;
@@ -1201,38 +1370,24 @@ void MainWindow::run(const SolverConfiguration& sc, const QString& model, const 
             QMetaEnum metaEnum = QMetaEnum::fromType<MznProcess::FailureType>();
             QMessageBox::critical(this, "MiniZinc IDE", "Unknown error while executing MiniZinc: " + QString(metaEnum.valueToKey(e)));
         }
-        procFinished(exitCode, solveProcess->elapsedTime());
+        ui->outputWidget->endExecution(exitCode, proc->elapsedTime());
+        procFinished(exitCode, proc->elapsedTime());
     });
-    connect(solveProcess, &MznProcess::timeUpdated, this, &MainWindow::statusTimerEvent);
+    connect(proc, &MznProcess::timeUpdated, this, &MainWindow::statusTimerEvent);
 
-    addOutput(runMessage("Running", model, data, extraArgs));
-
-    curFilePath = model; // TODO: Fix the JSON visualization handling to not require this
     updateUiProcessRunning(true);
-    solveProcess->solve(sc, model, data, extraArgs);
-}
 
-void MainWindow::resolve(int htmlWindowIdentifier, const QString &data)
-{
-    QTemporaryDir* dataTmpDir = new QTemporaryDir;
-    if (!dataTmpDir->isValid()) {
-        QMessageBox::critical(this, "MiniZinc IDE", "Could not create temporary directory for compilation.");
-        return;
-    } else {
-        cleanupTmpDirs.append(dataTmpDir);
-        QString filepath = dataTmpDir->path()+"/untitled_data.json";
-        QFile dataFile(filepath);
-        if (dataFile.open(QIODevice::ReadWrite)) {
-            QTextStream ts(&dataFile);
-            ts << data;
-            dataFile.close();
-            QStringList dataFiles;
-            dataFiles.push_back(filepath);
-            curHtmlWindow = htmlWindowIdentifier;
-            run(*getCurrentSolverConfig(), htmlWindowModels[htmlWindowIdentifier], dataFiles);
-        } else {
-            QMessageBox::critical(this, "MiniZinc IDE", "Could not write temporary model file.");
-        }
+    vis_connector = nullptr;
+    ui->outputWidget->setSolutionLimit(compressSolutions);
+    ui->outputWidget->startExecution(label);
+
+    proc->start(sc, args, workingDir, ts == nullptr);
+
+    if (printCommand) {
+        auto cmdMessage = QString("Command: %1\n").arg(proc->command());
+        ui->outputWidget->addText(cmdMessage, ui->outputWidget->infoCharFormat(), "Commands");
+        auto confMessage = QString("Configuration:\n%1").arg(QString::fromUtf8(sc.toJSON()));
+        ui->outputWidget->addText(confMessage, ui->outputWidget->infoCharFormat(), "Commands");
     }
 }
 
@@ -1241,46 +1396,15 @@ QString MainWindow::currentSolverConfigName(void) {
     return sc ? sc->name() : "None";
 }
 
-int MainWindow::addHtmlWindow(HTMLWindow *w)
-{
-    htmlWindows.push_back(w);
-    htmlWindowModels.push_back(curFilePath);
-    return htmlWindows.size()-1;
-}
-
-void MainWindow::closeHTMLWindow(int identifier)
-{
-    stop();
-    if (identifier==curHtmlWindow) {
-        curHtmlWindow = -1;
-    }
-    htmlWindows[identifier] = nullptr;
-}
-
-void MainWindow::selectJSONSolution(HTMLPage* source, int n)
-{
-    if (curHtmlWindow >= 0 && htmlWindows[curHtmlWindow]) {
-        htmlWindows[curHtmlWindow]->selectSolution(source,n);
-    }
-}
-
 void MainWindow::procFinished(int exitCode, qint64 time) {
     procFinished(exitCode);
     QString elapsedTime = setElapsedTime(time);
     ui->statusbar->clearMessage();
-    addOutput("<div class='mznnotice'>Finished in " + elapsedTime + "</div>");
-    finishJSONViewer(time);
 }
 
 void MainWindow::procFinished(int exitCode) {
-    if (exitCode != 0) {
-        addOutput("<div style='color:red;'>Process finished with non-zero exit code "+QString().number(exitCode)+"</div>");
-    }
     updateUiProcessRunning(false);
     ui->statusbar->clearMessage();
-    delete tmpDir;
-    tmpDir = nullptr;
-    outputBuffer = nullptr;
     emit(finished());
 }
 
@@ -1317,8 +1441,11 @@ void MainWindow::saveFile(CodeEditor* ce, const QString& f)
             QFile file(filepath);
             if (file.open(QFile::WriteOnly | QFile::Text)) {
                 QTextStream out(&file);
+#if QT_VERSION < 0x060000
                 out.setCodec(QTextCodec::codecForName("UTF-8"));
-                out << ce->document()->toPlainText();
+#endif
+                auto contents = ce->document()->toPlainText();
+                out << contents;
                 file.close();
                 if (filepath != ce->filepath) {
                     QTextDocument* newdoc =
@@ -1337,6 +1464,10 @@ void MainWindow::saveFile(CodeEditor* ce, const QString& f)
                 updateRecentFiles(filepath);
                 if (ce==curEditor)
                     tabChange(tabIndex);
+                auto* history = getProject().history();
+                if (history != nullptr) {
+                    history->updateFileContents(filepath, contents);
+                }
             } else {
                 QMessageBox::warning(this,"MiniZinc IDE","Could not save file");
             }
@@ -1385,7 +1516,6 @@ void MainWindow::on_actionQuit_triggered()
 
 void MainWindow::openCompiledFzn(const QString& fzn)
 {
-
     QFile file(fzn);
     int fsize = file.size() / (1024 * 1024);
     if (fsize > 10) {
@@ -1420,81 +1550,72 @@ void MainWindow::openCompiledFzn(const QString& fzn)
             break;
         }
     }
-    openFile(fzn, !fzn.endsWith(".mzc"));
+    createEditor(fzn, !fzn.endsWith(".mzc"), !fzn.endsWith(".mzc"), false);
 }
 
-void MainWindow::profileCompiledFzn(const QString& output)
+void MainWindow::profileCompiledFzn(const QVector<TimingEntry>& timing, const QVector<PathEntry>& paths)
 {
-    auto lines = output.split(QRegExp("[\r\n]"), QString::SkipEmptyParts);
-    QRegularExpression path_re("^(.+)\\t(.+)\\t(.*;)$");
-    QRegularExpression count_re("([^|;]*)\\|(\\d+)\\|(\\d+)\\|(\\d+)\\|(\\d+)\\|([^;]*);");
-    QRegularExpression time_re("^%%%mzn-stat: profiling=\\[\"(.*)\",(\\d*),(\\d*)\\]$");
-
     typedef QMap<QString,QVector<BracketData*>> CoverageMap;
     CoverageMap ce_coverage;
 
     for (int i=0; i<ui->tabWidget->count(); i++) {
         CodeEditor* ce = qobject_cast<CodeEditor*>(ui->tabWidget->widget(i));
-        if (ce && ce->filepath.endsWith(".mzn")) {
-            QTextBlock tb = ce->document()->begin();
-            QVector<BracketData*> coverage;
-            while (tb.isValid()) {
-                BracketData* bd = static_cast<BracketData*>(tb.userData());
-                if (bd==nullptr) {
-                    bd = new BracketData;
-                    tb.setUserData(bd);
-                }
-                bd->d.reset();
-                coverage.push_back(bd);
-                tb = tb.next();
-            }
-            ce_coverage.insert(ce->filepath,coverage);
+        if (ce == nullptr) {
+            continue;
         }
+        auto path = ce->filepath.isEmpty() ? ce->playgroundTempFile : ce->filepath;
+        if (!path.endsWith(".mzn")) {
+            continue;
+        }
+        QTextBlock tb = ce->document()->begin();
+        QVector<BracketData*> coverage;
+        while (tb.isValid()) {
+            BracketData* bd = static_cast<BracketData*>(tb.userData());
+            if (bd==nullptr) {
+                bd = new BracketData;
+                tb.setUserData(bd);
+            }
+            bd->d.reset();
+            coverage.push_back(bd);
+            tb = tb.next();
+        }
+        ce_coverage.insert(path,coverage);
     }
 
     int totalCons=1;
     int totalVars=1;
     int totalTime=1;
-    for (auto line : lines) {
-        QRegularExpressionMatch path_match = path_re.match(line);
-        if (path_match.hasMatch()) {
-            QString paths = path_match.captured(3);
-            QRegularExpressionMatchIterator match = count_re.globalMatch(paths);
-            if (match.hasNext()) {
-                int min_line_covered = -1;
-                CoverageMap::iterator fileMatch;
-                while (match.hasNext()) {
-                    QRegularExpressionMatch m = match.next();
-                    auto tryMatch = ce_coverage.find(m.captured(1));
-                    if (tryMatch != ce_coverage.end()) {
-                        fileMatch = tryMatch;
-                        min_line_covered = m.captured(2).toInt();
-                    }
-                }
-                if (min_line_covered > 0 && min_line_covered <= fileMatch.value().size()) {
-                    if (path_match.captured(1)[0].isDigit()) {
-                        fileMatch.value()[min_line_covered-1]->d.con++;
-                        totalCons++;
-                    } else {
-                        fileMatch.value()[min_line_covered-1]->d.var++;
-                        totalVars++;
-                    }
-                }
+    for (auto& it : paths) {
+        int min_line_covered = -1;
+        CoverageMap::iterator fileMatch;
+        for (auto& segment : it.path().segments()) {
+            auto tryMatch = ce_coverage.find(segment.filename);
+            if (tryMatch != ce_coverage.end()) {
+                fileMatch = tryMatch;
+                min_line_covered = segment.firstLine;
             }
-        } else {
-            QRegularExpressionMatch time_match = time_re.match(line);
-            if (time_match.hasMatch()) {
-                CoverageMap::iterator fileMatch = ce_coverage.find(time_match.captured(1));
-                if (fileMatch != ce_coverage.end()) {
-                    int line_no = time_match.captured(2).toInt();
-                    if (line_no > 0 && line_no <= fileMatch.value().size()) {
-                        fileMatch.value()[line_no-1]->d.ms = time_match.captured(3).toInt();
-                        totalTime += fileMatch.value()[line_no-1]->d.ms;
-                    }
-                }
+        }
+        if (min_line_covered > 0 && min_line_covered <= fileMatch.value().size()) {
+            if (it.constraintIndex() != -1) {
+                fileMatch.value()[min_line_covered-1]->d.con++;
+                totalCons++;
+            } else {
+                fileMatch.value()[min_line_covered-1]->d.var++;
+                totalVars++;
             }
         }
     }
+    for (auto& it : timing) {
+        CoverageMap::iterator fileMatch = ce_coverage.find(it.filename());
+        if (fileMatch != ce_coverage.end()) {
+            int line_no = it.line();
+            if (line_no > 0 && line_no <= fileMatch.value().size()) {
+                fileMatch.value()[line_no-1]->d.ms = it.time();
+                totalTime += fileMatch.value()[line_no-1]->d.ms;
+            }
+        }
+    }
+
     for (auto& coverage: ce_coverage) {
         for(auto data: coverage){
             data->d.totalCon = totalCons;
@@ -1513,19 +1634,16 @@ void MainWindow::on_actionCompile_triggered()
 void MainWindow::on_actionClear_output_triggered()
 {
     progressBar->setHidden(true);
-    ui->outputConsole->document()->clear();
+    ui->outputWidget->clear();
+    if (server != nullptr) {
+        server->clear();
+    }
 }
 
 void MainWindow::setEditorFont(QFont font)
 {
-    QTextCharFormat format;
-    format.setFont(font);
-
-    ui->outputConsole->setFont(font);
-    QTextCursor cursor(ui->outputConsole->document());
-    cursor.movePosition(QTextCursor::Start);
-    cursor.movePosition(QTextCursor::End, QTextCursor::KeepAnchor);
-    cursor.mergeCharFormat(format);
+    editorFont = font;
+    ui->outputWidget->setBrowserFont(font);
     for (int i=0; i<ui->tabWidget->count(); i++) {
         CodeEditor* ce = qobject_cast<CodeEditor*>(ui->tabWidget->widget(i));
         if (ce) {
@@ -1534,22 +1652,61 @@ void MainWindow::setEditorFont(QFont font)
     }
 }
 
+void MainWindow::setEditorIndent(int indentSize, bool useTabs)
+{
+    for (int i = 0; i < ui->tabWidget->count(); i++) {
+        auto* ce = qobject_cast<CodeEditor*>(ui->tabWidget->widget(i));
+        if (ce) {
+            ce->setIndentSize(indentSize);
+            ce->setIndentTab(useTabs);
+        }
+    }
+}
+
+void MainWindow::setEditorWordWrap(QTextOption::WrapMode mode)
+{
+
+    for (int i = 0; i < ui->tabWidget->count(); i++) {
+        auto* ce = qobject_cast<CodeEditor*>(ui->tabWidget->widget(i));
+        if (ce) {
+            ce->setWordWrapMode(mode);
+        }
+    }
+}
+
 void MainWindow::on_actionBigger_font_triggered()
 {
-    editorFont.setPointSize(editorFont.pointSize()+1);
-    IDE::instance()->setEditorFont(editorFont);
+    QSettings settings;
+    settings.beginGroup("MainWindow");
+    auto zoom = std::min(settings.value("zoom", 100).toInt() + 10, 10000);
+    settings.setValue("zoom", zoom);
+    auto font = IDEUtils::fontFromString(settings.value("editorFont").toString());
+    settings.endGroup();
+    font.setPointSize(font.pointSize() * zoom / 100);
+    IDE::instance()->setEditorFont(font);
 }
 
 void MainWindow::on_actionSmaller_font_triggered()
 {
-    editorFont.setPointSize(std::max(5, editorFont.pointSize()-1));
-    IDE::instance()->setEditorFont(editorFont);
+    QSettings settings;
+    settings.beginGroup("MainWindow");
+    auto zoom = std::max(10, settings.value("zoom", 100).toInt() - 10);
+    settings.setValue("zoom", zoom);
+    auto font = IDEUtils::fontFromString(settings.value("editorFont").toString());
+    settings.endGroup();
+    font.setPointSize(font.pointSize() * zoom / 100);
+    IDE::instance()->setEditorFont(font);
 }
 
 void MainWindow::on_actionDefault_font_size_triggered()
 {
-    editorFont.setPointSize(13);
-    IDE::instance()->setEditorFont(editorFont);
+    QSettings settings;
+    settings.beginGroup("MainWindow");
+    settings.setValue("zoom", 100);
+    auto font = IDEUtils::fontFromString(settings.value("editorFont").toString());
+    settings.endGroup();
+    font.setPointSize(font.pointSize());
+    IDE::instance()->setEditorFont(font);
 }
 
 #ifndef MINIZINC_IDE_BUILD
@@ -1632,7 +1789,7 @@ void MainWindow::find(bool fwd, bool forceNoWrapAround)
     int hasWrapped = wrap ? 0 : 1;
     while (hasWrapped < 2) {
         if (ui->check_re->isChecked()) {
-            QRegExp re(toFind, ignoreCase ? Qt::CaseInsensitive : Qt::CaseSensitive);
+            QRegularExpression re(toFind, ignoreCase ? QRegularExpression::CaseInsensitiveOption : QRegularExpression::NoPatternOption);
             if (!re.isValid()) {
                 ui->not_found->setText("invalid");
                 return;
@@ -1719,7 +1876,7 @@ void MainWindow::highlightPath(QString& path, int index) {
   }
 }
 
-void MainWindow::errorClicked(const QUrl & anUrl)
+void MainWindow::anchorClicked(const QUrl & anUrl)
 {
     QUrl url = anUrl;
 
@@ -1744,6 +1901,18 @@ void MainWindow::errorClicked(const QUrl & anUrl)
       return;
     }
 
+    if (conductor != nullptr && url.scheme() == "cpprofiler") {
+        bool ok;
+        auto ex_id = url.query().toInt(&ok);
+        if (ok) {
+            auto* ex = conductor->getExecution(ex_id);
+            if (ex != nullptr) {
+                showExecutionWindow(conductor->getExecutionWindow(ex));
+            }
+        }
+        return;
+    }
+
     if(url.scheme() == "http" || url.scheme() == "https") {
       QDesktopServices::openUrl(url);
       return;
@@ -1759,18 +1928,20 @@ void MainWindow::errorClicked(const QUrl & anUrl)
         if (!ce) {
             continue;
         }
-        QFileInfo ceinfo(ce->filepath);
+        QFileInfo ceinfo(ce->filepath.isEmpty() ? ce->playgroundTempFile : ce->filepath);
         if (ceinfo.canonicalFilePath() == urlinfo.canonicalFilePath()) {
-            QRegExp re_line("line=([0-9]+)");
-            if (re_line.indexIn(query) != -1) {
+            QRegularExpression re_line("line=([0-9]+)");
+            auto re_line_match = re_line.match(query);
+            if (re_line_match.hasMatch()) {
                 bool ok;
-                int line = re_line.cap(1).toInt(&ok);
+                int line = re_line_match.captured(1).toInt(&ok);
                 if (ok) {
                     int col = 1;
-                    QRegExp re_col("column=([0-9]+)");
-                    if (re_col.indexIn(query) != -1) {
+                    QRegularExpression re_col("column=([0-9]+)");
+                    auto re_col_match = re_col.match(query);
+                    if (re_col_match.hasMatch()) {
                         bool ok;
-                        col = re_col.cap(1).toInt(&ok);
+                        col = re_col_match.captured(1).toInt(&ok);
                         if (!ok)
                             col = 1;
                     }
@@ -1797,8 +1968,9 @@ void MainWindow::on_actionManage_solvers_triggered(bool addNew)
     settings.endGroup();
 
     ui->config_window->stashModifiedConfigs();
-    SolverDialog sd(addNew);
-    sd.exec();
+
+    PreferencesDialog pd(addNew, this);
+    pd.exec();
 
     checkDriver();
 
@@ -1810,6 +1982,22 @@ void MainWindow::on_actionManage_solvers_triggered(bool addNew)
         settings.setValue("lastCheck21",QDate::currentDate().addDays(-2).toString());
         IDE::instance()->checkUpdate();
     }
+
+    indentSize = settings.value("indentSize", 2).toInt();
+    useTabs = settings.value("indentTabs", false).toBool();
+    IDE::instance()->setEditorIndent(indentSize, useTabs);
+    bool wordWrap = settings.value("wordWrap", true).toBool();
+    IDE::instance()->setEditorWordWrap(wordWrap ?
+                                           QTextOption::WrapAtWordBoundaryOrAnywhere :
+                                           QTextOption::NoWrap);
+
+    settings.endGroup();
+
+    settings.beginGroup("MainWindow");
+    editorFont = IDEUtils::fontFromString(settings.value("editorFont").toString());
+    auto zoom = settings.value("zoom", 100).toInt();
+    editorFont.setPointSize(editorFont.pointSize() * zoom / 100);
+    IDE::instance()->setEditorFont(editorFont);
     settings.endGroup();
 
     settings.beginGroup("minizinc");
@@ -1842,16 +2030,6 @@ void MainWindow::on_actionReplace_triggered()
     ui->find->selectAll();
     ui->findFrame->raise();
     ui->findFrame->show();
-}
-
-void MainWindow::on_actionSelect_font_triggered()
-{
-    bool ok;
-    QFont newFont = QFontDialog::getFont(&ok,editorFont,this);
-    if (ok) {
-        editorFont = newFont;
-        IDE::instance()->setEditorFont(editorFont);
-    }
 }
 
 void MainWindow::on_actionGo_to_line_triggered()
@@ -1887,46 +2065,16 @@ void MainWindow::checkDriver() {
 
 void MainWindow::on_actionShift_left_triggered()
 {
-    QTextCursor cursor = curEditor->textCursor();
-    QTextBlock block = curEditor->document()->findBlock(cursor.selectionStart());
-    QTextBlock endblock = curEditor->document()->findBlock(cursor.selectionEnd());
-    bool atBlockStart = cursor.selectionEnd() == endblock.position();
-    if (block==endblock || !atBlockStart)
-        endblock = endblock.next();
-    QRegExp white("\\s");
-    QRegExp twowhite("\\s\\s");
-    cursor.beginEditBlock();
-    do {
-        cursor.setPosition(block.position());
-        if (block.length() > 2) {
-            cursor.movePosition(QTextCursor::Right,QTextCursor::KeepAnchor,2);
-            if (twowhite.indexIn(cursor.selectedText()) != 0) {
-                cursor.movePosition(QTextCursor::Left,QTextCursor::KeepAnchor,1);
-            }
-            if (white.indexIn(cursor.selectedText()) == 0) {
-                cursor.removeSelectedText();
-            }
-        }
-        block = block.next();
-    } while (block.isValid() && block != endblock);
-    cursor.endEditBlock();
+    if (curEditor != nullptr) {
+        curEditor->shiftLeft();
+    }
 }
 
 void MainWindow::on_actionShift_right_triggered()
 {
-    QTextCursor cursor = curEditor->textCursor();
-    QTextBlock block = curEditor->document()->findBlock(cursor.selectionStart());
-    QTextBlock endblock = curEditor->document()->findBlock(cursor.selectionEnd());
-    bool atBlockStart = cursor.selectionEnd() == endblock.position();
-    if (block==endblock || !atBlockStart)
-        endblock = endblock.next();
-    cursor.beginEditBlock();
-    do {
-        cursor.setPosition(block.position());
-        cursor.insertText("  ");
-        block = block.next();
-    } while (block.isValid() && block != endblock);
-    cursor.endEditBlock();
+    if (curEditor != nullptr) {
+        curEditor->shiftRight();
+    }
 }
 
 void MainWindow::on_actionHelp_triggered()
@@ -2053,7 +2201,12 @@ void MainWindow::saveProject(const QString& f)
     }
     p.openTabsChanged(getOpenFiles(), ui->tabWidget->currentIndex());
     p.activeSolverConfigChanged(getCurrentSolverConfig());
-    p.saveProject();
+    try {
+        p.saveProject();
+    } catch (FileError& f) {
+        QMessageBox::critical(this, "MiniZinc IDE", f.message(), QMessageBox::Ok);
+    }
+
     updateRecentProjects(p.projectFile());
 }
 
@@ -2132,14 +2285,14 @@ void MainWindow::on_action_Un_comment_triggered()
         std::swap(beginBlock,endblock);
     endblock = endblock.next();
 
-    QRegExp comment("^(\\s*%|\\s*$)");
-    QRegExp comSpace("%\\s");
-    QRegExp emptyLine("^\\s*$");
+    QRegularExpression comment("^(\\s*%|\\s*$)");
+    QRegularExpression comSpace("%\\s");
+    QRegularExpression emptyLine("^\\s*$");
 
     QTextBlock block = beginBlock;
     bool isCommented = true;
     do {
-        if (comment.indexIn(block.text()) == -1) {
+        if (!comment.match(block.text()).hasMatch()) {
             isCommented = false;
             break;
         }
@@ -2155,13 +2308,13 @@ void MainWindow::on_action_Un_comment_triggered()
             int cpos = t.indexOf("%");
             if (cpos != -1) {
                 cursor.setPosition(block.position()+cpos);
-                bool haveSpace = (comSpace.indexIn(t,cpos)==cpos);
+                bool haveSpace = (comSpace.match(t,cpos).capturedStart() == cpos);
                 cursor.movePosition(QTextCursor::Right,QTextCursor::KeepAnchor,haveSpace ? 2:1);
                 cursor.removeSelectedText();
             }
 
         } else {
-            if (emptyLine.indexIn(t)==-1)
+            if (!emptyLine.match(t).hasMatch())
                 cursor.insertText("% ");
         }
         block = block.next();
@@ -2293,7 +2446,7 @@ void MainWindow::on_actionSubmit_to_MOOC_triggered()
     }
 
     moocSubmission = new MOOCSubmission(this, getProject().moocAssignment());
-    connect(moocSubmission, SIGNAL(finished(int)), this, SLOT(moocFinished(int)));
+    connect(moocSubmission, &MOOCSubmission::finished, this, &MainWindow::moocFinished);
     setEnabled(false);
     moocSubmission->show();
 }
@@ -2305,19 +2458,7 @@ void MainWindow::moocFinished(int) {
 
 bool MainWindow::eventFilter(QObject *obj, QEvent *ev)
 {
-    if (obj == ui->outputConsole) {
-        if (ev->type() == QEvent::KeyPress) {
-            QKeyEvent *keyEvent = static_cast<QKeyEvent*>(ev);
-            if (keyEvent == QKeySequence::Copy) {
-                ui->outputConsole->copy();
-                return true;
-            } else if (keyEvent == QKeySequence::Cut) {
-                ui->outputConsole->cut();
-                return true;
-            }
-        }
-        return false;
-    } else if (obj == ui->findWidget) {
+    if (obj == ui->findWidget) {
         if (ev->type() == QEvent::KeyPress) {
             auto* keyEvent = static_cast<QKeyEvent*>(ev);
             if (keyEvent->key() == Qt::Key_Escape) {
@@ -2325,9 +2466,8 @@ bool MainWindow::eventFilter(QObject *obj, QEvent *ev)
                 return true;
             }
         }
-    } else {
-        return QMainWindow::eventFilter(obj,ev);
     }
+    return QMainWindow::eventFilter(obj,ev);
 }
 
 void MainWindow::on_actionCheat_Sheet_triggered()
@@ -2350,56 +2490,26 @@ void MainWindow::check_code()
     code_checker->start(contents, *sc, wd);
 }
 
-void MainWindow::on_actionDark_mode_toggled(bool enable)
+void MainWindow::setTheme(const Theme& theme, bool dark)
 {
-    darkMode = enable;
-    QSettings settings;
-    settings.beginGroup("MainWindow");
-    settings.setValue("darkMode",darkMode);
-    settings.endGroup();
+    darkMode = dark;
     for (int i=0; i<ui->tabWidget->count(); i++) {
         CodeEditor* ce = qobject_cast<CodeEditor*>(ui->tabWidget->widget(i));
         if (ce) {
-            ce->setDarkMode(darkMode);
+            ce->setTheme(theme, darkMode);
         }
     }
-    static_cast<CodeEditor*>(IDE::instance()->cheatSheet->centralWidget())->setDarkMode(darkMode);
-
-    if (darkMode) {
-#ifndef Q_OS_MAC
-        QFile sheet(":/dark_mode.css");
-        sheet.open(QFile::ReadOnly);
-        qApp->setStyleSheet(sheet.readAll());
-#endif
-    } else {
-#ifndef Q_OS_MAC
-        qApp->setStyleSheet("");
-#endif
+    ui->outputWidget->setTheme(theme, darkMode);
+    if (conductor != nullptr) {
+        conductor->setDarkMode(darkMode);
     }
-    ui->outputConsole->document()->setDefaultStyleSheet(".mznnotice { color : "+Themes::currentTheme.functionColor.get(darkMode).name()+" }");
-    ui->outputConsole->setStyleSheet(Themes::currentTheme.styleSheet(darkMode));
-//    auto palette = ui->outputConsole->palette();
-//    palette.setColor(QPalette::Text, Themes::currentTheme.textColor.get(darkMode));
-//    palette.setColor(QPalette::Base, Themes::currentTheme.backgroundColor.get(darkMode));
-//    ui->outputConsole->setPalette(palette);
 }
 
-void MainWindow::on_actionMangoTheme_triggered()
+void MainWindow::initTheme()
 {
-    Themes::currentTheme = Themes::mango;
-    on_actionDark_mode_toggled(darkMode); // Update all colors
-
-}
-
-void MainWindow::on_actionBlueberryTheme_triggered()
-{
-    Themes::currentTheme = Themes::blueberry;
-    on_actionDark_mode_toggled(darkMode); // Update all colors
-}
-void MainWindow::on_actionDefaultTheme_triggered()
-{
-    Themes::currentTheme = Themes::minizinc;
-    on_actionDark_mode_toggled(darkMode); // Update all colors
+    auto* tm = IDE::instance()->themeManager;
+    auto* dm = IDE::instance()->darkModeNotifier;
+    setTheme(tm->current(), dm->darkMode());
 }
 
 void MainWindow::on_actionEditSolverConfig_triggered()
@@ -2466,6 +2576,11 @@ void MainWindow::on_b_replaceall_clicked()
 }
 
 void MainWindow::on_closeFindWidget_clicked()
+{
+    closeFindWidget();
+}
+
+void MainWindow::closeFindWidget()
 {
     ui->findFrame->hide();
     curEditor->setFocus();
@@ -2605,34 +2720,6 @@ bool MainWindow::requireMiniZinc()
     return true;
 }
 
-void MainWindow::outputStdErr(const QString& l)
-{
-    QRegExp errexp("^(.*):(([0-9]+)(\\.([0-9]+)(-[0-9]+(\\.[0-9]+)?)?)?):\\s*$");
-    if (errexp.indexIn(l) != -1) {
-        QString errFile = errexp.cap(1).trimmed();
-        if (errFile.endsWith("untitled_model.mzn")) {
-            QFileInfo errFileInfo(errFile);
-            for (QTemporaryDir* d : cleanupTmpDirs) {
-                QFileInfo tmpFileInfo(d->path()+"/untitled_model.mzn");
-                if (errFileInfo.canonicalFilePath()==tmpFileInfo.canonicalFilePath()) {
-                    errFile = "Playground";
-                    break;
-                }
-            }
-        }
-        QUrl url = QUrl::fromLocalFile(errFile);
-        QString query = "line="+errexp.cap(3);
-        if (!errexp.cap(5).isEmpty())
-            query += "&column="+errexp.cap(5);
-        url.setQuery(query);
-        url.setScheme("err");
-        IDE::instance()->stats.errorsShown++;
-        addOutput("<a style='color:red' href='"+url.toString()+"'>"+errFile+":"+errexp.cap(2)+":</a>");
-    } else {
-        addOutput(l,false);
-    }
-}
-
 void MainWindow::on_moocChanged(const MOOCAssignment* mooc)
 {
     if (mooc) {
@@ -2755,6 +2842,13 @@ void MainWindow::on_projectBrowser_removeRequested(const QStringList& files)
         if (ret == QMessageBox::Cancel) {
             return;
         }
+    } else {
+        int ret = QMessageBox::warning(this, "MiniZinc IDE",
+                                       "Are you sure you wish to remove the selected file(s) from the project?",
+                                       QMessageBox::Ok | QMessageBox::Cancel);
+        if (ret == QMessageBox::Cancel) {
+            return;
+        }
     }
 
     for (auto ce : editors) {
@@ -2800,12 +2894,14 @@ void MainWindow::on_actionShow_search_profiler_triggered()
 
         cpprofiler::Options opts;
         conductor = new cpprofiler::Conductor(opts, this);
+        conductor->setDarkMode(darkMode);
         conductor->setWindowFlags(Qt::Widget);
+        connect(conductor, &cpprofiler::Conductor::executionStart, [=] (cpprofiler::Execution* e) {
+            ui->outputWidget->associateProfilerExecution(e->id());
+        });
         connect(conductor, &cpprofiler::Conductor::showExecutionWindow, this, &MainWindow::showExecutionWindow);
         connect(conductor, &cpprofiler::Conductor::showMergeWindow, this, &MainWindow::showMergeWindow);
         profiler_layout->addWidget(conductor);
-
-        ex_id = 0;
     }
     if (ui->cpprofiler_dockWidget->isVisible()) {
         ui->cpprofiler_dockWidget->hide();
@@ -2819,10 +2915,9 @@ void MainWindow::on_actionProfile_search_triggered()
     if (!ui->cpprofiler_dockWidget->isVisible()) {
         on_actionShow_search_profiler_triggered();
     }
-    curHtmlWindow = -1;
     QStringList args;
     args << "--cp-profiler"
-         << QString::number(ex_id++) + "," + QString::number(conductor->getListenPort());
+         << QString::number(conductor->getNextExecId()) + "," + QString::number(conductor->getListenPort());
     compileOrRun(CM_RUN, nullptr, QString(), QStringList(), QString(), args);
 }
 
@@ -2868,75 +2963,236 @@ void MainWindow::on_cpprofiler_dockWidget_visibilityChanged(bool visible)
 void MainWindow::updateProfileSearchButton()
 {
     auto sc = getCurrentSolverConfig();
-    ui->actionProfile_search->setDisabled(!curEditor || !sc || !sc->solverDefinition.stdFlags.contains("--cp-profiler"));
-}
-
-QString MainWindow::runMessage(const QString& action, const QString& model, const QStringList& data, const QStringList& extraArgs)
-{
-    QString message;
-    QTextStream msg(&message);
-    msg << "<div class='mznnotice'>"
-        << action
-        << " "
-        << QFileInfo(model).fileName();
-    if (!data.isEmpty()) {
-        msg << " with ";
-        bool first = true;
-        for (auto df: data) {
-            QFileInfo fi(df);
-            if (first) {
-                first = false;
-            } else {
-                msg << ", ";
-            }
-            msg << fi.fileName();
-        }
-    }
-    if (!extraArgs.isEmpty()) {
-        msg << ", additional arguments "
-            << extraArgs.join(" ");
-    }
-    msg << "</div>";
-    return message;
-}
-
-void MainWindow::on_solutionOutput(const QString& solution)
-{
-    solutionCount++;
-    if ((solutionLimit != 0 && solutionCount > solutionLimit) || !hiddenSolutions.isEmpty()) {
-        if (hiddenSolutions.isEmpty()) {
-            solutionCount = 1;
-        }
-        if (solutionCount == solutionLimit) {
-            addOutput("<div class='mznnotice'>[ " + QString::number(solutionLimit - 1) + " more solutions ]</div>");
-            addOutput(solution, false);
-            solutionCount = 0;
-            solutionLimit *= 2;
-        } else {
-            hiddenSolutions << solution;
-        }
-    } else {
-        addOutput(solution, false);
-    }
-}
-
-void MainWindow::on_finalStatus(const QString& status)
-{
-    if (solutionLimit != 0 && solutionCount > 0 && !hiddenSolutions.isEmpty()) {
-        if (solutionCount > 1) {
-            addOutput("<div class='mznnotice'>[ " + QString::number(solutionCount - 1) + " more solutions ]</div>");
-        }
-        addOutput(hiddenSolutions.last(), false);
-    }
-    addOutput(status, false);
-}
-
-void MainWindow::on_fragment(const QString& data)
-{
-    addOutput(data, false);
+    ui->actionProfile_search->setDisabled(processRunning ||
+                                          !curEditor ||
+                                          !sc ||
+                                          !sc->solverDefinition.stdFlags.contains("--cp-profiler"));
 }
 
 void MainWindow::on_progressOutput(float progress)
 {
+    progressBar->setHidden(false);
     progressBar->setValue(static_cast<int>(progress));
+}
+
+void MainWindow::on_minizincError(const QJsonObject& error) {
+    bool isError = error["type"].toString() == "error";
+    auto& currentTheme = IDE::instance()->themeManager->current();
+    auto color = isError ? currentTheme.errorColor.get(darkMode)
+                         : currentTheme.warningColor.get(darkMode);
+    QString messageType = isError ? "Errors" : "Warnings";
+
+    auto stack = error["stack"].toArray();
+    if (!stack.empty()) {
+        QString lastFile = "";
+        int lastLine = -1;
+        for (auto it : stack) {
+            auto entry = it.toObject();
+            auto loc = entry["location"].toObject();
+            if (loc["filename"].toString() != lastFile || loc["firstLine"].toInt() != lastLine) {
+                lastFile = loc["filename"].toString();
+                lastLine = loc["firstLine"].toInt();
+
+                ui->outputWidget->addHtml(locationToLink(
+                                              loc["filename"].toString(),
+                                              loc["firstLine"].toInt(),
+                                              loc["firstColumn"].toInt(),
+                                              loc["lastLine"].toInt(),
+                                              loc["lastColumn"].toInt(),
+                                              color
+                                         ), messageType);
+                ui->outputWidget->addText("\n", messageType);
+            }
+            ui->outputWidget->addText(QString(entry["isCompIter"].toBool() ? "    with " : "  in ") + entry["description"].toString(), messageType);
+            ui->outputWidget->addText("\n", messageType);
+        }
+    } else if (error["location"].isObject()) {
+        auto loc = error["location"].toObject();
+        ui->outputWidget->addHtml(locationToLink(
+                                      loc["filename"].toString(),
+                                      loc["firstLine"].toInt(),
+                                      loc["firstColumn"].toInt(),
+                                      loc["lastLine"].toInt(),
+                                      loc["lastColumn"].toInt(),
+                                      color
+                                 ), messageType);
+        ui->outputWidget->addText(":\n", messageType);
+    }
+
+    QString what = error["what"].toString();
+    QString message;
+
+    if (error["includedFrom"].isArray()) {
+        for (auto it : error["includedFrom"].toArray()) {
+            message += QString(" (included from %1)\n").arg(it.toString());
+        }
+    }
+
+    if (isError) {
+        message += "MiniZinc: ";
+    } else {
+        message += "Warning: ";
+    }
+    if (error["what"].isString()) {
+        message += QString("%1: ").arg(what);
+    }
+    message += QString("%1\n").arg(error["message"].toString());
+
+    if (what == "cyclic include error") {
+        for (auto it : error["cycle"].toArray()) {
+            message += QString(" %1\n").arg(it.toString());
+        }
+    }
+
+    ui->outputWidget->addText(message, messageType);
+}
+
+QString MainWindow::locationToLink(const QString& file, int firstLine, int firstColumn, int lastLine, int lastColumn, const QColor& color)
+{
+    QString label = QFileInfo(file).baseName();
+    if (file.endsWith("untitled_model.mzn")) {
+        QFileInfo fi(file);
+        for (QTemporaryDir* d : cleanupTmpDirs) {
+            QFileInfo tmpFileInfo(d->path() + "/untitled_model.mzn");
+            if (fi.canonicalFilePath( )== tmpFileInfo.canonicalFilePath()) {
+                label = "Playground";
+                break;
+            }
+        }
+    }
+    QString position;
+    if (firstLine == lastLine) {
+        if (firstColumn == lastColumn) {
+            position = QString("%1.%2")
+                    .arg(firstLine)
+                    .arg(firstColumn);
+        } else {
+            position = QString("%1.%2-%3")
+                    .arg(firstLine)
+                    .arg(firstColumn)
+                    .arg(lastColumn);
+        }
+    } else {
+        position = QString("%1-%2.%3-%4")
+                .arg(firstLine)
+                .arg(firstColumn)
+                .arg(lastLine)
+                .arg(lastColumn);
+    }
+    QUrl url = QUrl::fromLocalFile(file);
+    url.setQuery(QString("line=%1&column=%2").arg(firstLine).arg(firstColumn));
+    url.setScheme("err");
+    return QString("<a style=\"color:%1\" href=\"%2\">%3:%4</a>")
+                              .arg(color.name())
+                              .arg(url.toString())
+                              .arg(label)
+                              .arg(position);
+}
+
+void MainWindow::startVisualisation(const QString& model, const QStringList& data, const QString& key, const QString& url, const QJsonValue& userData, MznProcess* proc)
+{
+
+    QSettings settings;
+    settings.beginGroup("ide");
+    bool reuseVis = settings.value("reuseVis", false).toBool();
+    int httpPort = settings.value("visPort", 3000).toInt();
+    int wsPort = settings.value("visWsPort", 3100).toInt();
+    bool printUrl = settings.value("printVisUrl", false).toBool();
+    settings.endGroup();
+
+    if (server == nullptr) {
+        server = new Server(this);
+    }
+    try {
+        server->listen(httpPort, wsPort);
+    } catch (ServerError& e) {
+        QMessageBox::warning(this, "MiniZinc IDE", e.message(), QMessageBox::Ok);
+        return;
+    }
+
+    QFileInfo modelFileInfo(model);
+    QStringList files({modelFileInfo.fileName()});
+    for (auto& df : data) {
+        QFileInfo fi(df);
+        files << fi.fileName();
+    }
+    auto workingDir = modelFileInfo.canonicalPath();
+
+    auto label = files.join(", ");
+    QStringList roots({workingDir, MznDriver::get().mznStdlibDir()});
+    vis_connector = server->addConnector(label, roots);
+    connect(vis_connector, &VisConnector::solveRequested, [=] (const QString& modelFile, bool dataFilesGiven, const QStringList& dataFiles, const QVariantMap& options) {
+        auto* origSc = getCurrentSolverConfig();
+        if (origSc == nullptr) {
+            return;
+        }
+        QStringList df;
+        bool modelFileGiven = !modelFile.isEmpty();
+        auto m = modelFileGiven ? workingDir + "/" + modelFile : model;
+        if (!IDEUtils::isChildPath(workingDir, m)) {
+            return;
+        }
+        if (dataFilesGiven) {
+            for (const auto& it : dataFiles) {
+                auto d = workingDir + "/" + it;
+                if (!IDEUtils::isChildPath(workingDir, d)) {
+                    return;
+                }
+                df << d;
+            }
+        } else if (!modelFileGiven) {
+            // No model, no data, so use previous
+            df = data;
+        }
+        SolverConfiguration rsc(*origSc);
+        QMapIterator<QString, QVariant> i(options);
+        while (i.hasNext()) {
+            i.next();
+            rsc.extraOptions[i.key()] = i.value();
+        }
+
+        if (processRunning) {
+            proc->terminate();
+        }
+        run(rsc, m, df);
+    });
+    connect(proc, &MznProcess::traceOutput, this, [=] (const QString& section, const QVariant& message) {
+        if (section.startsWith("mzn_vis_")) {
+            auto obj = message.toJsonObject();
+            vis_connector->addWindow(section, obj["url"].toString(), obj["userData"]);
+        }
+    });
+    connect(proc, &MznProcess::solutionOutput, [=](const QVariantMap& output, const QStringList& sections, qint64 time) {
+        QJsonObject solution;
+        for (auto it = output.begin(); it != output.end(); it++) {
+            if (it.key().startsWith("mzn_vis_")) {
+                solution[it.key()] = it.value().toJsonValue();
+            }
+        }
+        vis_connector->addSolution(solution, time == -1 ? proc->elapsedTime() : time);
+    });
+    connect(proc, &MznProcess::finalStatus, [=](const QString& status, qint64 time) {
+        vis_connector->setFinalStatus(status, time == -1 ? proc->elapsedTime() : time);
+    });
+    connect(proc, &MznProcess::finished, vis_connector, &VisConnector::setFinished);
+    vis_connector->addWindow(key, url, userData);
+
+    ui->outputWidget->associateServerUrl(vis_connector->url().toString());
+
+    if (reuseVis) {
+        QJsonObject obj({{"event", "navigate"}, {"url", vis_connector->url().toString()}});
+        if (!server->sendToLastClient(QJsonDocument(obj))) {
+            QDesktopServices::openUrl(vis_connector->url());
+        }
+    } else {
+        QDesktopServices::openUrl(vis_connector->url());
+    }
+
+    if (printUrl) {
+        auto url = vis_connector->url().toString();
+        auto urlMessage = QString("<a href=\"%1\">%1</a>").arg(url);
+        ui->outputWidget->addText("Visualisation: ", ui->outputWidget->infoCharFormat(), "Visualisation");
+        ui->outputWidget->addHtml(urlMessage, "Visualisation");
+        ui->outputWidget->addText("\n", ui->outputWidget->infoCharFormat(), "Visualisation");
+    }
 }

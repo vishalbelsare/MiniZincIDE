@@ -16,7 +16,7 @@
 #include <QJsonDocument>
 #include <QJsonArray>
 
-MOOCAssignment::MOOCAssignment(const QString& fileName)
+MOOCAssignment::MOOCAssignment(const QString& fileName) : moocFile(fileName)
 {
     QFile f(fileName);
     QFileInfo fi(f);
@@ -69,6 +69,20 @@ void MOOCAssignment::loadJSON(const QJsonObject& obj, const QFileInfo& fi)
         QFileInfo model_fi(fi.dir(), modelO["model"].toString());
         MOOCAssignmentItem item(modelO["id"].toString(), model_fi.absoluteFilePath(), modelO["name"].toString(), modelO["required"].toBool(false));
         models.append(item);
+    }
+
+    json = obj;
+    if (obj["history"].isObject()) {
+        history = new History(obj["history"].toObject(), fi.absoluteDir());
+        QObject::connect(IDE::instance(), &IDE::reloadedFile, history, &History::updateFileContents);
+        QObject::connect(history, &History::historyChanged, [=] () {
+            json["history"] = history->toJSON();
+            QFile file(moocFile);
+            if (file.open(QFile::WriteOnly)) {
+                file.write(QJsonDocument(json).toJson());
+                file.close();
+            }
+        });
     }
 }
 
@@ -192,14 +206,14 @@ void MOOCSubmission::cancelOperation()
     case S_NONE:
         return;
     case S_WAIT_PWD:
-        disconnect(mw, SIGNAL(finished()), this, SLOT(rcvLoginCheckResponse()));
+        disconnect(mw, &MainWindow::finished, this, &MOOCSubmission::rcvLoginCheckResponse);
         break;
     case S_WAIT_SOLVE:
-        disconnect(mw, SIGNAL(finished()), this, SLOT(solverFinished()));
+        disconnect(mw, &MainWindow::finished, this, &MOOCSubmission::solverFinished);
         mw->stop();
         break;
     case S_WAIT_SUBMIT:
-        disconnect(reply, SIGNAL(finished()), this, SLOT(rcvSubmissionResponse()));
+        disconnect(reply, &QNetworkReply::finished, this, &MOOCSubmission::rcvSubmissionResponse);
         break;
     }
     ui->textBrowser->insertPlainText("Aborted.\n");
@@ -236,7 +250,7 @@ void MOOCSubmission::solveNext() {
     if (_current_model < n_problems) {
 
         MOOCAssignmentItem& item = project.problems[_current_model];
-        connect(mw, SIGNAL(finished()), this, SLOT(solverFinished()));
+        connect(mw, &MainWindow::finished, this, &MOOCSubmission::solverFinished);
         ui->textBrowser->insertPlainText("Running "+item.name+" with time out " + QString().setNum(item.timeout)+ "s\n");
         _cur_phase = S_WAIT_SOLVE;
         _output_string = "";
@@ -259,7 +273,7 @@ void MOOCSubmission::solveNext() {
             solverConfig.extraOptions["output-mode"] = "checker";
         }
 
-        mw->run(solverConfig, item.model, files, QStringList(), &_output_stream);
+        mw->run(solverConfig, item.model, files, QStringList(), QStringList(), &_output_stream);
         return;
     } else {
         submitToMOOC();
@@ -310,22 +324,38 @@ void MOOCSubmission::submitToMOOC()
         metadata["prettyProductName"] = QSysInfo::prettyProductName();
         _submission["metadata"] = metadata;
     }
+    if (project.history != nullptr) {
+        _submission["history"] = project.history->toJSON();
+    }
 
     QJsonDocument doc(_submission);
 
     _cur_phase = S_WAIT_SUBMIT;
     reply = IDE::instance()->networkManager->post(request,doc.toJson());
-    connect(reply, SIGNAL(error(QNetworkReply::NetworkError)), this, SLOT(rcvErrorResponse(QNetworkReply::NetworkError)));
-    connect(reply, SIGNAL(finished()), this, SLOT(rcvSubmissionResponse()));
+#if QT_VERSION >= 0x060000
+    connect(reply, &QNetworkReply::errorOccurred, this, &MOOCSubmission::rcvErrorResponse);
+#else
+    connect(reply, QOverload<QNetworkReply::NetworkError>::of(&QNetworkReply::error), this, &MOOCSubmission::rcvErrorResponse);
+#endif
+    connect(reply, &QNetworkReply::finished, this, &MOOCSubmission::rcvSubmissionResponse);
     ui->textBrowser->insertPlainText("Submitting to "+project.moocName+" for grading...\n");
 }
 
 void MOOCSubmission::rcvSubmissionResponse()
 {
-    disconnect(reply, SIGNAL(finished()), this, SLOT(rcvSubmissionResponse()));
-    disconnect(reply, SIGNAL(error(QNetworkReply::NetworkError)), this, SLOT(rcvErrorResponse(QNetworkReply::NetworkError)));
+    disconnect(reply, &QNetworkReply::finished, this, &MOOCSubmission::rcvSubmissionResponse);
+#if QT_VERSION >= 0x060000
+    disconnect(reply, &QNetworkReply::errorOccurred, this, &MOOCSubmission::rcvErrorResponse);
+#else
+    disconnect(reply, QOverload<QNetworkReply::NetworkError>::of(&QNetworkReply::error), this, &MOOCSubmission::rcvErrorResponse);
+#endif
     reply->deleteLater();
-
+    int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    if (status >= 400) {
+        ui->textBrowser->insertPlainText(QString("Error %1: ").arg(status));
+    } else if (project.history != nullptr) {
+        project.history->commit();
+    }
     QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
     if (doc.object().contains("message")) {
         ui->textBrowser->insertPlainText("== "+doc.object()["message"].toString()+"\n");
@@ -346,7 +376,7 @@ void MOOCSubmission::rcvSubmissionResponse()
 
 void MOOCSubmission::solverFinished()
 {
-    disconnect(mw, SIGNAL(finished()), this, SLOT(solverFinished()));
+    disconnect(mw, &MainWindow::finished, this, &MOOCSubmission::solverFinished);
 
     QStringList solutions = _output_string.split("----------");
     if (solutions.size() >= 2) {
@@ -396,8 +426,12 @@ void MOOCSubmission::on_runButton_clicked()
         _cur_phase = S_WAIT_PWD;
         disableUI();
         reply = IDE::instance()->networkManager->post(request,doc.toJson());
-        connect(reply, SIGNAL(error(QNetworkReply::NetworkError)), this, SLOT(rcvErrorResponse(QNetworkReply::NetworkError)));
-        connect(reply, SIGNAL(finished()), this, SLOT(rcvLoginCheckResponse()));
+#if QT_VERSION >= 0x060000
+        connect(reply, &QNetworkReply::errorOccurred, this, &MOOCSubmission::rcvErrorResponse);
+#else
+        connect(reply, QOverload<QNetworkReply::NetworkError>::of(&QNetworkReply::error), this, &MOOCSubmission::rcvErrorResponse);
+#endif
+        connect(reply, &QNetworkReply::finished, this, &MOOCSubmission::rcvLoginCheckResponse);
         ui->textBrowser->insertPlainText("Checking login and assignment token...\n");
     } else {
         cancelOperation();
@@ -406,8 +440,12 @@ void MOOCSubmission::on_runButton_clicked()
 
 void MOOCSubmission::rcvLoginCheckResponse()
 {
-    disconnect(reply, SIGNAL(finished()), this, SLOT(rcvLoginCheckResponse()));
-    disconnect(reply, SIGNAL(error(QNetworkReply::NetworkError)), this, SLOT(rcvErrorResponse(QNetworkReply::NetworkError)));
+    disconnect(reply, &QNetworkReply::finished, this, &MOOCSubmission::rcvLoginCheckResponse);
+#if QT_VERSION >= 0x060000
+    disconnect(reply, &QNetworkReply::errorOccurred, this, &MOOCSubmission::rcvErrorResponse);
+#else
+    disconnect(reply, QOverload<QNetworkReply::NetworkError>::of(&QNetworkReply::error), this, &MOOCSubmission::rcvErrorResponse);
+#endif
     reply->deleteLater();
 
     QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
@@ -437,10 +475,20 @@ void MOOCSubmission::rcvLoginCheckResponse()
     }
 }
 
-void MOOCSubmission::rcvErrorResponse(QNetworkReply::NetworkError)
+void MOOCSubmission::rcvErrorResponse(QNetworkReply::NetworkError e)
 {
-    if (!reply->errorString().endsWith("Bad Request")) {
-        ui->textBrowser->insertPlainText("Error:\n"+reply->errorString()+"\n\n");
+    switch (e) {
+    case QNetworkReply::ProtocolInvalidOperationError:
+    case QNetworkReply::AuthenticationRequiredError:
+        // ProtocolInvalidOperationError expected when checking auth succeeds
+        // AuthenticationRequiredError expected when checking auth fails
+        break;
+    default:
+        // Unknown networking error
+        // TODO: can probably remove this check since it should be covered by the ProtocolInvalidOperationError
+        if (!reply->errorString().endsWith("Bad Request")) {
+            ui->textBrowser->insertPlainText("Error:\n" + reply->errorString() + "\n\n");
+        }
     }
 }
 

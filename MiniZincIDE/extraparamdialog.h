@@ -5,7 +5,7 @@
 #include <QStandardItemModel>
 #include <QSortFilterProxyModel>
 
-#include "solverdialog.h"
+#include "solver.h"
 
 namespace Ui {
 class ExtraParamDialog;
@@ -44,6 +44,8 @@ private slots:
     void on_add_pushButton_clicked();
 
     void resetControls();
+
+    void on_params_listView_activated(const QModelIndex &index);
 
 private:
     Ui::ExtraParamDialog* ui;

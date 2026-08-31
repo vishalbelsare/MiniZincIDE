@@ -21,6 +21,7 @@
 
 #include "process.h"
 #include "exception.h"
+#include "ideutils.h"
 
 #include <algorithm>
 #include <limits>
@@ -62,14 +63,8 @@ ConfigWindow::ConfigWindow(QWidget *parent) :
     ui->extraParams_tableWidget->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     ui->extraParams_tableWidget->setItemDelegateForColumn(3, new ExtraOptionDelegate);
 
-    QList<QWidget*> toBeWatched;
-    for (auto child : findChildren<QWidget*>()) {
-        if (child != ui->config_comboBox) {
-            toBeWatched << child;
-        }
-    }
-    watchChanges(toBeWatched, std::bind(&ConfigWindow::invalidate, this, false));
-    watchChanges(ui->options_groupBox->findChildren<QWidget*>(), std::bind(&ConfigWindow::invalidate, this, true));
+    IDEUtils::watchChildChanges(ui->options_groupBox, this, std::bind(&ConfigWindow::invalidate, this, true));
+    IDEUtils::watchChildChanges(ui->advanced_groupBox, this, std::bind(&ConfigWindow::invalidate, this, false));
 }
 
 ConfigWindow::~ConfigWindow()
@@ -90,6 +85,7 @@ void ConfigWindow::loadConfigs(void)
 {
     try {
         QStringList files;
+        QStringList warnings;
         for (auto config : configs) {
             if (!config->paramFile.isEmpty()) {
                 files.append(config->paramFile);
@@ -97,18 +93,21 @@ void ConfigWindow::loadConfigs(void)
             delete config;
         }
         configs.clear();
-        for (auto& solver : MznDriver::get().solvers()) {
-            if (solver.hasAllRequiredFlags()) {
-                configs.append(new SolverConfiguration(solver, true));
+        for (auto* solver : MznDriver::get().solvers()) {
+            if (solver->hasAllRequiredFlags()) {
+                configs.append(new SolverConfiguration(*solver, true));
             }
         }
         if (!files.empty()) {
             for (auto fileName : files) {
-                configs.append(new (SolverConfiguration) (SolverConfiguration::loadJSON(fileName)));
+                configs.append(new (SolverConfiguration) (SolverConfiguration::loadJSON(fileName, warnings)));
             }
         }
         populateComboBox();
         updateGUI(true);
+        if (!warnings.empty()) {
+            QMessageBox::warning(this, "MiniZinc IDE", warnings.join("\n"), QMessageBox::Ok);
+        }
     } catch (Exception& e) {
         QMessageBox::warning(this, "Parameter configuration error", e.message(), QMessageBox::Ok);
     }
@@ -124,8 +123,9 @@ bool ConfigWindow::addConfig(const QString &fileName)
     }
 
     try {
+        QStringList warnings;
         updateSolverConfig(configs[currentIndex()]);
-        configs.append(new (SolverConfiguration) (SolverConfiguration::loadJSON(fileName)));
+        configs.append(new (SolverConfiguration) (SolverConfiguration::loadJSON(fileName, warnings)));
         for (auto sc : configs) {
             if (!sc->syncedOptionsMatch(*(configs.last()))) {
                 populating = true; // Make sure this doesn't mark the config as modified
@@ -145,6 +145,10 @@ bool ConfigWindow::addConfig(const QString &fileName)
             populating = true; // Make sure this doesn't mark the config as modified
             ui->sync_checkBox->setChecked(true);
             populating = false;
+        }
+
+        if (!warnings.empty()) {
+            QMessageBox::warning(this, "MiniZinc IDE", warnings.join("\n"), QMessageBox::Ok);
         }
 
         return true;
@@ -217,11 +221,13 @@ void ConfigWindow::stashModifiedConfigs()
             stash.append(StashItem(sc));
         }
     }
-    if (selected->isBuiltin) {
-        stashSelectedBuiltinSolverId = selected->solverDefinition.id;
-        stashSelectedBuiltinSolverVersion = selected->solverDefinition.version;
+    if (selected != nullptr) {
+        if (selected->isBuiltin) {
+            stashSelectedBuiltinSolverId = selected->solverDefinition.id;
+            stashSelectedBuiltinSolverVersion = selected->solverDefinition.version;
+        }
+        stashSelectedParamFile = selected->paramFile;
     }
-    stashSelectedParamFile = selected->paramFile;
 }
 
 void ConfigWindow::unstashModifiedConfigs()
@@ -230,12 +236,17 @@ void ConfigWindow::unstashModifiedConfigs()
 
     QList<SolverConfiguration*> merge;
     for (auto& item : stash) {
-        merge.append(item.consume());
+        try {
+            merge.append(item.consume());
+        }
+        catch (...) {
+            // Ignore
+        }
     }
     mergeConfigs(merge);
 
     int i = -1;
-    if (stashSelectedModifiedConfig != -1) {
+    if (stashSelectedModifiedConfig >= 0 && stashSelectedModifiedConfig < merge.size()) {
         i = configs.indexOf(merge[stashSelectedModifiedConfig]);
     } else if (!stashSelectedParamFile.isEmpty()) {
         i = findConfigFile(stashSelectedParamFile);
@@ -433,7 +444,10 @@ void ConfigWindow::updateGUI(bool overrideSync)
         }
 
         ui->timingInfo_checkBox->setChecked(sc->outputTiming);
+        ui->outputObjective_checkBox->setChecked(sc->outputObjective);
     }
+
+    ui->outputObjective_checkBox->setEnabled(sc->solverDefinition.inputType != Solver::I_MZN || sc->supports("--output-objective"));
 
     ui->numSolutions_spinBox->setEnabled(ui->numSolutions_checkBox->isEnabled() && ui->numSolutions_checkBox->isChecked());
     ui->numOptimal_spinBox->setEnabled(ui->numOptimal_checkBox->isEnabled() && ui->numOptimal_checkBox->isChecked());
@@ -516,13 +530,14 @@ void ConfigWindow::updateSolverConfig(SolverConfiguration* sc)
         s->compilationStats = ui->compilationStats_checkBox->isChecked();
         s->solvingStats = ui->solvingStats_checkBox->isChecked();
         s->outputTiming = ui->timingInfo_checkBox->isChecked();
+        s->outputObjective = ui->outputObjective_checkBox->isChecked();
     }
 
     sc->optimizationLevel = ui->optimizationLevel_comboBox->currentIndex();
     QString additionalData = ui->additionalData_plainTextEdit->toPlainText();
     sc->additionalData = additionalData.length() > 0 ? additionalData.split("\n") : QStringList();
     sc->numThreads = ui->numThreads_spinBox->value();
-    sc->randomSeed = ui->randomSeed_checkBox->isChecked() ? ui->randomSeed_lineEdit->text() : nullptr;
+    sc->randomSeed = ui->randomSeed_checkBox->isChecked() ? ui->randomSeed_lineEdit->text() : QVariant();
     sc->freeSearch = ui->freeSearch_checkBox->isChecked();
 
     sc->extraOptions.clear();
@@ -663,38 +678,6 @@ void ConfigWindow::addExtraParam(const QString& key, bool backend, const QVarian
     ui->extraParams_tableWidget->setCellWidget(i, 2, typeComboBox);
 }
 
-void ConfigWindow::watchChanges(const QList<QWidget*>& widgets, std::function<void()> action)
-{
-    for (auto widget : widgets) {
-        QCheckBox* checkBox;
-        QLineEdit* lineEdit;
-        QSpinBox* spinBox;
-        QDoubleSpinBox* doubleSpinBox;
-        QComboBox* comboBox;
-        QGroupBox* groupBox;
-        QTableWidget* tableWidget;
-        QPlainTextEdit* plainTextEdit;
-
-        if ((checkBox = qobject_cast<QCheckBox*>(widget))) {
-            connect(checkBox, &QCheckBox::stateChanged, [=] (int) { action(); });
-        } else if ((lineEdit = qobject_cast<QLineEdit*>(widget))) {
-            connect(lineEdit, &QLineEdit::textChanged, [=] (const QString&) { action(); });
-        } else if ((spinBox = qobject_cast<QSpinBox*>(widget))) {
-            connect(spinBox, QOverload<int>::of(&QSpinBox::valueChanged), [=] (int) { action(); });
-        } else if ((doubleSpinBox = qobject_cast<QDoubleSpinBox*>(widget))) {
-            connect(doubleSpinBox, QOverload<double>::of(&QDoubleSpinBox::valueChanged), [=] (double) { action(); });
-        } else if ((comboBox = qobject_cast<QComboBox*>(widget))) {
-            connect(comboBox, QOverload<int>::of(&QComboBox::currentIndexChanged), [=] (int) { action(); });
-        } else if ((groupBox = qobject_cast<QGroupBox*>(widget))) {
-            connect(groupBox, &QGroupBox::toggled, [=] (bool) { action(); });
-        } else if ((tableWidget = qobject_cast<QTableWidget*>(widget))) {
-            connect(tableWidget, &QTableWidget::cellChanged, [=] (int, int) { action(); });
-        } else if ((plainTextEdit = qobject_cast<QPlainTextEdit*>(widget))) {
-            connect(plainTextEdit, &QPlainTextEdit::textChanged, [=] () { action(); });
-        }
-    }
-}
-
 void ConfigWindow::invalidate(bool all)
 {
     if (populating) {
@@ -737,7 +720,7 @@ void ConfigWindow::populateComboBox()
     initialized = false;
     ui->config_comboBox->clear();
     ui->config_comboBox->addItems(items);
-    if (oldIndex > 0 && oldIndex < configs.length()) {
+    if (oldIndex >= 0 && oldIndex < configs.length()) {
         setCurrentIndex(oldIndex);
     } else {
         // Index no longer valid, just go back to default solver
@@ -839,8 +822,8 @@ QWidget* ExtraOptionDelegate::createEditor(QWidget* parent, const QStyleOptionVi
         case SolverFlag::T_SOLVER:
         {
             auto field = new QComboBox(parent);
-            for (auto& solver : MznDriver::get().solvers()) {
-                field->addItem(solver.name);
+            for (auto* solver : MznDriver::get().solvers()) {
+                field->addItem(solver->name);
             }
             return field;
         }
@@ -977,7 +960,8 @@ ConfigWindow::StashItem::StashItem(SolverConfiguration* sc) :
 {}
 
 SolverConfiguration* ConfigWindow::StashItem::consume() {
-    auto* sc = new (SolverConfiguration) (SolverConfiguration::loadJSON(QJsonDocument(json)));
+    QStringList warnings;
+    auto* sc = new (SolverConfiguration) (SolverConfiguration::loadJSON(QJsonDocument(json), warnings));
     sc->isBuiltin = isBuiltIn;
     sc->paramFile = paramFile;
     return sc;

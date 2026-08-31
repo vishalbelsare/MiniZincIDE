@@ -8,6 +8,8 @@
 #include <QMainWindow>
 
 #include "codeeditor.h"
+#include "darkmodenotifier.h"
+#include "theme.h"
 
 #ifdef Q_OS_WIN
 #define pathSep ";"
@@ -18,7 +20,6 @@
 #ifdef Q_OS_MAC
 #define fileDialogSuffix "/*"
 #define MZNOS "mac"
-#include "macos_extras.h"
 #else
 #define fileDialogSuffix "/"
 #define MZNOS "linux"
@@ -66,6 +67,9 @@ public:
     QNetworkAccessManager* networkManager;
     QNetworkReply* versionCheckReply;
 
+    DarkModeNotifier* darkModeNotifier;
+    ThemeManager* themeManager;
+
 #ifdef Q_OS_MAC
     QMenuBar* defaultMenuBar;
     QMenu* recentFilesMenu;
@@ -90,8 +94,11 @@ public:
     QString getLastPath(void);
     void setLastPath(const QString& path);
     void setEditorFont(QFont font);
+    void setEditorIndent(int indentSize, bool useTabs);
+    void setEditorWordWrap(QTextOption::WrapMode mode);
     void addRecentFile(const QString& file);
     void addRecentProject(const QString& file);
+    void refreshTheme();
 protected:
     bool event(QEvent *);
 protected slots:
@@ -101,9 +108,12 @@ protected slots:
     void fileModified(const QString&);
     void fileModifiedTimeout(void);
     void handleFocusChange(QWidget*,QWidget*);
+    void onDarkModeChanged(bool darkMode);
 public slots:
     void checkUpdate(void);
     void help(void);
+signals:
+    void reloadedFile(const QString& file, const QString& contents);
 };
 
 #endif // IDE_H

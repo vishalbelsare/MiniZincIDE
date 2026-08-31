@@ -1,3 +1,167 @@
+2026-08-31
+  v2.10.1
+-  Update to MiniZinc 2.10.1.
+
+2026-07-23
+  v2.10.0
+-  Update to MiniZinc 2.10.0.
+
+2026-04-30
+  v2.9.7
+-  Update to MiniZinc 2.9.7.
+
+2026-04-24
+  v2.9.6
+-  Fix syntax highlighting of the `list` keyword (#227).
+
+2026-01-23
+  v2.9.5
+-  Update to MiniZinc 2.9.5.
+
+2025-09-29
+  v2.9.4
+-  Update to MiniZinc 2.9.4.
+
+2025-05-23
+  v2.9.3
+-  Suppress warnings generated when running compiled solution checkers.
+
+2025-03-06
+  v2.9.2
+-  Fix the packaging of the OR Tools solver on linux distributions.
+
+2025-03-03
+  v2.9.1
+-  Ensure locations for warnings and errors are shown when the stack dump is empty (#212).
+-  Use scroll buttons when the tab bar overflows to ensure the side panels can be resized (#213).
+
+2025-02-11
+  v2.9.0
+-  Fix broken documentation link in the help menu item.
+
+2024-10-02
+  v2.8.7
+-  Update to MiniZinc 2.8.7.
+
+2024-09-25
+  v2.8.6
+-  Update to MiniZinc 2.8.6.
+
+2024-05-03
+  v2.8.5
+-  Update to MiniZinc 2.8.5.
+
+2024-05-10
+  v2.8.4
+-  Fix bundled OpenSSL libraries on Windows.
+-  Allow MOOC submission window to be scrolled.
+-  Increase hard process termination timeout to 1s.
+
+2024-02-01
+  v2.8.3
+-  Increase maximum number of threads from default Qt limit (#196).
+
+2023-12-15
+  v2.8.2
+-  Make process handling more robust to failures.
+
+2023-11-27
+  v2.8.1
+-  Fix command used to run findMUS and Globalizer.
+-  Add ability to set the ports used for the visualisation server.
+-  Add option for printing the visualisation server URL for debugging purposes.
+-  Add more information to subprocess error messages.
+
+2023-11-16
+  v2.8.0
+-  Fix unreadable cheat sheet font colour in dark mode (#191).
+-  Add option to output objective value and enable by default.
+-  Show manually input parameters in output window.
+-  Fix missing checker messages (#192).
+-  Fix incorrect OpenSSL version in Linux packages (#189).
+
+2023-05-20
+  v2.7.6
+-  Update to MiniZinc 2.7.6.
+
+2023-06-07
+  v2.7.5
+-  Use native Qt dark mode on Windows where supported.
+-  Improve behaviour of the custom solver parameter dialog.
+
+2023-05-11
+  v2.7.4
+-  Update to MiniZinc 2.7.4.
+
+2023-04-20
+  v2.7.3
+-  Only show MOOC error code when response is actually an error (#176).
+
+2023-04-05
+  v2.7.2
+-  Fix patching of `RPATH` for binaries and libraries in Snap package.
+
+2023-03-31
+  v2.7.1
+-  Fix highlighting of multiline comments starting with /*/ (#172).
+-  Fix bundling of incompatible OpenSSL version in linux packages.
+-  Remove support for glibc 2.27 and earlier from AppImage and tarball linux
+   packages. The Snap package may be used instead on such systems.
+
+2023-02-23
+  v2.7.0
+-  Fix a bug where model selection dialog could run the wrong model.
+-  Fix a bug where the same data file could be added to the MiniZinc command twice.
+-  Ensure user config directory is created when modifying solver search paths (#167).
+-  Ensure that IDE windows cannot spawn off-screen.
+-  Add tooltips to the CP-Profiler status bar legend.
+-  Add support for mooc submissions which include file editing history.
+
+2022-06-23
+  v2.6.4
+-  Ensure the extra parameter filter is cleared when the textbox is cleared.
+
+2022-05-06
+  v2.6.3
+-  Improve UI and dark mode for CP Profiler.
+-  Fix CP Profiler tree-builder signal/slot connection (#160).
+-  Fix deadlock in CP Profiler tree building (#162).
+-  Make project loading more resilient to errors (#165).
+
+2022-03-22
+  v2.6.2
+-  Don't print expected error messages for MOOC submissions.
+-  Fix custom parameter widget dark mode CSS.
+
+2022-03-03
+  v2.6.1
+-  Fix crash when the solver for an unsaved configuration is removed.
+-  Fix bug where the selected solver could incorrectly change when a
+    configuration option is altered.
+
+2022-02-18
+  v2.6.0
+-  Add support for specifying submission terms for MOOC.
+-  Ensure newly loaded configs override synced options (#144).
+-  Fix check for empty project to avoid incorrect warnings when closing.
+-  Maintain modified solver configurations when using preferences dialog.
+-  Support using arm64 version of MiniZinc with x86_64 IDE build on macOS.
+-  Fix crash when no solver configurations are available.
+-  Remove WebEngine-based visualisation feature and implement HTTP/WebSocket
+   server based visualisations.
+-  Add support for dark mode detection on Windows.
+-  Implement foldable output widget supporting output sections.
+-  Support both Qt 5 and Qt 6.
+-  Allow tab to shift multiple lines right.
+-  Re-implement support for detached solver processes.
+-  Allow the project/solver configuration panes to take the full height of the
+   main window.
+-  Implement new multi-tabbed preferences dialog.
+-  Ignore errors in non-current files during background code checking.
+-  Fix undefined behaviour in main window event filter (#154).
+-  Fix crash when terminating solvers due to closing the main window.
+-  Confirm before removing files from project (#149).
+
 2021-03-19
   v2.5.5
 -  Fix editing of custom string parameters so they don't get converted to
@@ -162,7 +326,7 @@
   v2.3.0
   - The IDE will now check MiniZinc code for syntax and type errors
   - The editor performs simple code completion for MiniZinc keywords
-  - Ensure cursor is visible (editor scrolls to cursor position) when pressing 
+  - Ensure cursor is visible (editor scrolls to cursor position) when pressing
     tab or enter. Fixes #71.
   - Replace find dialog with inline widget and incremental search.
   - Support dark mode on macOS.

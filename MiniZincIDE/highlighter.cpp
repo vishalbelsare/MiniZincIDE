@@ -13,10 +13,9 @@
 #include <QDebug>
 
 #include "highlighter.h"
+#include "ideutils.h"
 
-Theme Themes::currentTheme = Themes::minizinc;
-
-Highlighter::Highlighter(QFont& font, bool dm, QTextDocument *parent)
+Highlighter::Highlighter(QFont& font, const Theme& theme, bool dm, QTextDocument *parent)
     : QSyntaxHighlighter(parent), keywordColor(Qt::darkGreen), functionColor(Qt::blue), stringColor(Qt::darkRed), commentColor(Qt::red)
 
 {
@@ -32,7 +31,7 @@ Highlighter::Highlighter(QFont& font, bool dm, QTextDocument *parent)
              << "\\bendif\\b" << "\\benum\\b" << "\\bfloat\\b"
              << "\\bfunction\\b" << "\\bif\\b" << "\\binclude\\b"
              << "\\bintersect\\b" << "\\bin\\b" << "\\bint\\b"
-             << "\\blet\\b" << "\\bmaximize\\b" << "\\bminimize\\b"
+             << "\\blet\\b" << "\\blist\\b" << "\\bmaximize\\b" << "\\bminimize\\b"
              << "\\bmod\\b" << "\\bnot\\b" << "\\bof\\b" << "\\boutput\\b"
              << "\\bopt\\b" << "\\bpar\\b" << "\\bpredicate\\b"
              << "\\brecord\\b" << "\\bsatisfy\\b" << "\\bset\\b"
@@ -44,7 +43,7 @@ Highlighter::Highlighter(QFont& font, bool dm, QTextDocument *parent)
     QTextCharFormat format;
 
     format.setForeground(functionColor);
-    rule.pattern = QRegExp("\\b[A-Za-z0-9_]+(?=\\s*\\()");
+    rule.pattern = QRegularExpression("\\b[A-Za-z0-9_]+(?=\\s*\\()");
     rule.format = format;
     rules.append(rule);
 
@@ -52,7 +51,7 @@ Highlighter::Highlighter(QFont& font, bool dm, QTextDocument *parent)
     format.setFontWeight(QFont::Bold);
     format.setForeground(keywordColor);
     for (int i=0; i<patterns.size(); i++) {
-        rule.pattern = QRegExp(patterns[i]);
+        rule.pattern = QRegularExpression(patterns[i]);
         rule.format = format;
         rules.append(rule);
     }
@@ -60,10 +59,10 @@ Highlighter::Highlighter(QFont& font, bool dm, QTextDocument *parent)
 
     setEditorFont(font);
 
-    commentStartExp = QRegExp("/\\*");
-    commentEndExp = QRegExp("\\*/");
+    commentStartExp = QRegularExpression("/\\*");
+    commentEndExp = QRegularExpression("\\*/");
 
-    setDarkMode(dm);
+    setTheme(theme, dm);
 
 }
 
@@ -73,6 +72,10 @@ void Highlighter::setEditorFont(QFont& font)
     for (int i=0; i<rules.size(); i++) {
         rules[i].format.setFont(font);
     }
+}
+
+uint qHash(const FixedBg& key) {
+    return qHash(key.sl) ^ qHash(key.sc) ^ qHash(key.el) ^ qHash(key.ec);
 }
 
 bool fg_contains(const FixedBg& a, const FixedBg& b) {
@@ -116,10 +119,10 @@ void Highlighter::highlightBlock(const QString &text)
         bd->highlightingState = static_cast<BracketData*>(block.previous().userData())->highlightingState;
     }
 
-    QRegExp noneRegExp("\"|%|/\\*");
-    QRegExp stringRegExp("\"|\\\\\\(");
-    QRegExp commentRegexp("\\*/");
-    QRegExp interpolateRegexp("[)\"%(]|/\\*");
+    QRegularExpression noneRegExp("\"|%|/\\*");
+    QRegularExpression stringRegExp("\"|\\\\\\(");
+    QRegularExpression commentRegexp("\\*/");
+    QRegularExpression interpolateRegexp("[)\"%(]|/\\*");
 
     QTextCharFormat stringFormat;
     stringFormat.setForeground(stringColor);
@@ -136,7 +139,7 @@ void Highlighter::highlightBlock(const QString &text)
         switch (currentState) {
         case HS_NONE:
             {
-                int nxt = noneRegExp.indexIn(text, curPosition);
+                int nxt = noneRegExp.match(text, curPosition).capturedStart();
                 if (nxt==-1) {
                     curPosition = -1;
                 } else {
@@ -149,14 +152,14 @@ void Highlighter::highlightBlock(const QString &text)
                     } else {
                         // /*
                         highlightingState.push_back(HS_COMMENT);
-                        curPosition = nxt+1;
+                        curPosition = nxt+2;
                     }
                 }
             }
             break;
         case HS_STRING:
             {
-                int nxt = stringRegExp.indexIn(text, curPosition);
+                int nxt = stringRegExp.match(text, curPosition).capturedStart();
                 int stringStartIdx = curPosition==0 ? 0 : curPosition-1;
                 if (nxt==-1) {
                     setFormat(stringStartIdx, text.size()-stringStartIdx, stringFormat);
@@ -177,8 +180,8 @@ void Highlighter::highlightBlock(const QString &text)
             break;
         case HS_COMMENT:
             {
-                int nxt = commentRegexp.indexIn(text, curPosition);
-                int commentStartIdx = curPosition==0 ? 0 : curPosition-1;
+                int nxt = commentRegexp.match(text, curPosition).capturedStart();
+                int commentStartIdx = curPosition <= 1 ? 0 : curPosition - 2;
                 if (nxt==-1) {
                     // EOL -> stay in COMMENT state
                     setFormat(commentStartIdx, text.size()-commentStartIdx, commentFormat);
@@ -186,14 +189,14 @@ void Highlighter::highlightBlock(const QString &text)
                 } else {
                     // finish comment
                     setFormat(commentStartIdx, nxt-commentStartIdx+2, commentFormat);
-                    curPosition = nxt+1;
+                    curPosition = nxt+2;
                     highlightingState.pop_back();
                 }
             }
             break;
         case HS_INTERPOLATE:
             {
-                int nxt = interpolateRegexp.indexIn(text, curPosition);
+                int nxt = interpolateRegexp.match(text, curPosition).capturedStart();
                 if (nxt==-1) {
                     // EOL -> stay in INTERPOLATE state
                     setFormat(curPosition, text.size()-curPosition, interpolateFormat);
@@ -228,10 +231,11 @@ void Highlighter::highlightBlock(const QString &text)
     // Stage 2: find keywords and functions
     for (int i=0; i<rules.size(); i++) {
         const Rule& rule = rules[i];
-        QRegExp expression(rule.pattern);
-        int index = expression.indexIn(text);
+        QRegularExpression expression(rule.pattern);
+        auto match = expression.match(text);
+        int index = match.capturedStart();
         while (index >= 0) {
-            int length = expression.matchedLength();
+            int length = match.capturedLength();
             if (format(index)!=commentFormat && format(index)!=stringFormat) {
                 if (format(index)==interpolateFormat) {
                     QTextCharFormat interpolateRule = rule.format;
@@ -241,13 +245,15 @@ void Highlighter::highlightBlock(const QString &text)
                     setFormat(index, length, rule.format);
                 }
             }
-            index = expression.indexIn(text, index + length);
+            match = expression.match(text, index + length);
+            index = match.capturedStart();
         }
     }
 
     // Stage 3: update bracket data
-    QRegExp re("\\(|\\)|\\{|\\}|\\[|\\]");
-    int pos = text.indexOf(re);
+    QRegularExpression re("\\(|\\)|\\{|\\}|\\[|\\]");
+    auto re_match = re.match(text);
+    int pos = re_match.capturedStart();
     while (pos != -1) {
         if (format(pos)!=commentFormat) {
             Bracket b;
@@ -255,12 +261,13 @@ void Highlighter::highlightBlock(const QString &text)
             b.pos = pos;
             bd->brackets.append(b);
         }
-        pos = text.indexOf(re, pos+1);
+        re_match = re.match(text, pos+1);
+        pos = re_match.capturedStart();
     }
     setCurrentBlockUserData(bd);
 
     // Stage 4: apply highlighting
-    for(QMap<FixedBg, QPair<QColor, QString> >::iterator it = fixedBg.begin();
+    for(QHash<FixedBg, QPair<QColor, QString> >::iterator it = fixedBg.begin();
         it != fixedBg.end(); ++it) {
       const FixedBg& fb = it.key();
       QPair<QColor, QString> val = it.value();
@@ -305,15 +312,6 @@ void Highlighter::highlightBlock(const QString &text)
 #include <QClipboard>
 #include <QMimeData>
 
-class MyMimeDataExporter : public QTextEdit {
-public:
-    QMimeData* md(void) const {
-        QMimeData* mymd = createMimeDataFromSelection();
-        mymd->removeFormat("text/plain");
-        return mymd;
-    }
-};
-
 void Highlighter::copyHighlightedToClipboard(QTextCursor cursor)
 {
     QTextDocument* tempDocument(new QTextDocument);
@@ -354,7 +352,7 @@ void Highlighter::copyHighlightedToClipboard(QTextCursor cursor)
     blockFormat.setNonBreakableLines(true);
     tempCursor.setBlockFormat(blockFormat);
 
-    MyMimeDataExporter te;
+    IDEUtils::MimeDataExporter te;
     te.setDocument(tempDocument);
     te.selectAll();
     QMimeData* mimeData = te.md();
@@ -362,13 +360,12 @@ void Highlighter::copyHighlightedToClipboard(QTextCursor cursor)
     delete tempDocument;
 }
 
-void Highlighter::setDarkMode(bool enable)
+void Highlighter::setTheme(const Theme& theme, bool darkMode)
 {
-    darkMode = enable;
-    keywordColor = Themes::currentTheme.keywordColor.get(darkMode);
-    functionColor = Themes::currentTheme.functionColor.get(darkMode);
-    stringColor = Themes::currentTheme.stringColor.get(darkMode);
-    commentColor = Themes::currentTheme.commentColor.get(darkMode);
+    keywordColor = theme.keywordColor.get(darkMode);
+    functionColor = theme.functionColor.get(darkMode);
+    stringColor = theme.stringColor.get(darkMode);
+    commentColor = theme.commentColor.get(darkMode);
     commentFormat.setForeground(commentColor);
     rules[0].format.setForeground(functionColor);
     for (int i=1; i<rules.size(); i++) {
